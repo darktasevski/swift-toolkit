@@ -348,6 +348,24 @@ The hunk stands alone: it touches neither the fork's `progression.js` import nor
 
 The script tests have no layout, so the three calls are tested in a hosted web view instead (`EPUBDetailsRevealTests`).
 
+## Pagination attempts settle independently (Reader app #1696)
+
+`PaginationView` drained its preload queue recursively and told its delegate only once every neighbour had loaded. A page factory returning `nil` failed that page and stopped the drain, stranding the requests behind it. A slow neighbour delayed the current page's `paginationViewDidUpdateViews(_:)`, and so the navigator's location. A reload made while scheduling, such as from the synchronous position-count callback, could install a second loader beside the first. Here one load generation owns scheduling, eviction and the serial drain. Each page attempt creates, installs and positions only its own page, and a missing page fails only itself. The primary attempt's end (success, failure or cancellation) notifies the delegate once, before any neighbour. A replacement awaits its cancelled predecessor, including across detach. A superseded setup or drain installs nothing and sends no late callback. A move keeps the displayed spread and its preloads until its offset commits, and a move that fails or is cancelled first settles the viewport at its source before the navigator idles. Once a move commits, its former source is preloaded again at the entry edge. Design record: [the pagination queue plan in the host repository](../../docs/superpowers/plans/2026-11-24-pagination-preload-queue-and-current-page-notifications.md).
+
+### Modified upstream files
+
+| Path | Change | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Navigator/Toolkit/PaginationView.swift` | The generation-owned loader and serial drain, per-page attempts (`PageLoadRequest`, `PageLoadKey`), the staged move (`PageMove`, `viewportTransition`) that keeps the source and its preloads until the offset commits, and `paginationViewDidUpdateViews(_:)` sent when the primary attempt ends, before neighbour preloading. | No — it builds on the load generations and page-command registries above. |
+| `Sources/Navigator/EPUB/EPUBNavigatorViewController.swift`, `EPUBNavigatorViewController+LocatorCommands.swift` | `canNavigateToReadyLocator` (`state == .idle`): a typed locator command uses an already-loaded, command-ready spread only while the navigator is idle, so it cannot write to the source spread during an ordinary jump. | No. |
+
+### Tests
+
+| Path | Coverage |
+| --- | --- |
+| `Tests/NavigatorTests/Toolkit/PaginationViewCurrentPageTests.swift` (also listed above) | A missing current or middle page keeps the rest of the queue in priority order. The primary attempt notifies before neighbours for every outcome, and a superseded one never does. Scheduling reentry starts no second loader and awaits its cancelled predecessor, as does a reload after detach. A failed, cancelled or superseded move keeps its source's position, viewport and neighbours. A committed move keeps its target across cancellation and resize and preloads its former source at the entry edge. |
+| `Tests/NavigatorTests/EPUB/EPUBSettledLocationReportingTests.swift` (also listed above) | A typed locator cannot write to the source during an ordinary jump. A cancelled queued or started fixed-layout move keeps, or settles, the visible source and the location it reports. |
+
 ## Upstream-rebase guidance
 
 The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it takes 3.x releases and hotfixes as they ship, and adopting Readium 4.0 is its own piece of work at 4.0.0. When merging an upstream release tag into `fork-extensions`:
