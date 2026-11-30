@@ -969,14 +969,14 @@ final class PaginationView: UIView, Loggable {
 }
 
 extension PaginationView: UIScrollViewDelegate {
-    // We disable the scroll once the user releases the drag to prevent scrolling through more than 1 resource at a
-    // time. Otherwise, because the pagination view's scroll view would have the focus during the scroll gesture, the
-    // scrollable content of the resources would be skipped.
-    // Note: using this approach might provide a better experience:
-    // https://oleb.net/blog/2014/05/scrollviews-inside-scrollviews/
-
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-        scrollView.isScrollEnabled = false
+        // Bound the flick without cancelling UIKit's paging deceleration.
+        let previousOffset = xOffsetForIndex(max(0, currentIndex - 1))
+        let nextOffset = xOffsetForIndex(min(pageCount - 1, currentIndex + 1))
+        targetContentOffset.pointee.x = min(
+            max(targetContentOffset.pointee.x, min(previousOffset, nextOffset)),
+            max(previousOffset, nextOffset)
+        )
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {

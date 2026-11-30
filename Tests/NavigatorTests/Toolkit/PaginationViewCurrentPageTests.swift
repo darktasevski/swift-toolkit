@@ -558,6 +558,59 @@ final class PaginationViewCurrentPageTests: XCTestCase {
         )
     }
 
+    func testNativeFlickKeepsScrollingEnabledForDeceleration() async throws {
+        let pagination = makePaginationView()
+        let delegate = TestPaginationDelegate(pages: [0: TestPageView(), 1: TestPageView()])
+        pagination.delegate = delegate
+        pagination.reloadAtIndex(0, location: .start, pageCount: 2, readingProgression: .ltr)
+        _ = await pagination.waitForCurrentPage(at: 0)
+        let scrollView = try XCTUnwrap(pagination.subviews.compactMap { $0 as? UIScrollView }.first)
+        scrollView.contentOffset.x = scrollView.bounds.width * 0.15
+        var target = CGPoint(x: scrollView.bounds.width, y: 0)
+
+        pagination.scrollViewWillEndDragging(scrollView, withVelocity: CGPoint(x: 1, y: 0), targetContentOffset: &target)
+
+        XCTAssertTrue(scrollView.isScrollEnabled, "A flick must retain UIKit's deceleration to its page boundary")
+    }
+
+    func testNativeFlickTargetCannotSkipANeighboringResource() async throws {
+        for progression in [ReadiumNavigator.ReadingProgression.ltr, .rtl] {
+            let pagination = makePaginationView()
+            let delegate = TestPaginationDelegate(pages: [1: TestPageView()])
+            pagination.delegate = delegate
+            pagination.reloadAtIndex(1, location: .start, pageCount: 5, readingProgression: progression)
+            _ = await pagination.waitForCurrentPage(at: 1)
+            let scrollView = try XCTUnwrap(pagination.subviews.compactMap { $0 as? UIScrollView }.first)
+            let width = scrollView.bounds.width
+            let minimum = progression == .rtl ? 2 * width : 0
+            let maximum = progression == .rtl ? 4 * width : 2 * width
+            var backward = CGPoint(x: -width, y: 0)
+            var forward = CGPoint(x: 5 * width, y: 0)
+
+            pagination.scrollViewWillEndDragging(scrollView, withVelocity: CGPoint(x: -3, y: 0), targetContentOffset: &backward)
+            pagination.scrollViewWillEndDragging(scrollView, withVelocity: CGPoint(x: 3, y: 0), targetContentOffset: &forward)
+
+            XCTAssertEqual(backward.x, minimum, "The physical left target must stay within one resource for \(progression)")
+            XCTAssertEqual(forward.x, maximum, "The physical right target must stay within one resource for \(progression)")
+        }
+    }
+
+    func testNativeDragWithoutDecelerationCommitsTheVisibleResource() async throws {
+        for progression in [ReadiumNavigator.ReadingProgression.ltr, .rtl] {
+            let pagination = makePaginationView()
+            let delegate = TestPaginationDelegate(pages: [1: TestPageView(), 2: TestPageView()])
+            pagination.delegate = delegate
+            pagination.reloadAtIndex(1, location: .start, pageCount: 5, readingProgression: progression)
+            _ = await pagination.waitForCurrentPage(at: 1)
+            let scrollView = try XCTUnwrap(pagination.subviews.compactMap { $0 as? UIScrollView }.first)
+            scrollView.contentOffset.x = 2 * scrollView.bounds.width
+
+            pagination.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+
+            XCTAssertEqual(pagination.currentIndex, 2, "A drag ending at a resource boundary must commit without another callback")
+        }
+    }
+
     private func makePaginationView(preloadPositionCount: Int = 1) -> PaginationView {
         PaginationView(
             frame: CGRect(x: 0, y: 0, width: 320, height: 480),
