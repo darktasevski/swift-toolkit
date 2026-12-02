@@ -22,6 +22,21 @@ final class EPUBSpreadReadinessTests: XCTestCase {
         XCTAssertEqual(readiness.state, .loading(generation: second))
     }
 
+    func testPositionMissDuringInitialPlacementKeepsTheGenerationFailed() throws {
+        let readiness = EPUBSpreadReadiness()
+        let generation = readiness.beginLoading()
+        let root = try XCTUnwrap(readiness.beginInitialization(
+            for: generation,
+            frameCapability: EPUBSpreadFrameCapability()
+        ))
+        let positionWriter = try XCTUnwrap(readiness.acquirePositionWriter())
+
+        readiness.finishMutation(positionWriter, outcome: .positionMiss)
+        readiness.finishInitialization(root, outcome: .succeeded)
+
+        XCTAssertEqual(readiness.state, .failed(generation: generation))
+    }
+
     /// Every transition reaches the observer, in order, as the state it left
     /// readiness in.
     func testEveryStateChangeIsReportedInOrder() throws {

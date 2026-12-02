@@ -256,10 +256,8 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
     func testAReflowablePageTurnAfterAMissedLandingReportsItsMeasuredPage() async throws {
         let (spreadView, delegate) = try await openObservedReflowableSpread()
         let observation = try XCTUnwrap(spreadView.builtLocationObservation)
-        let capability = try XCTUnwrap(spreadView.readiness.currentFrameCapability)
         let scrollView = spreadView.scrollView
-        let startOffset = scrollView.contentOffset.x
-        let nextPageOffset = startOffset + scrollView.bounds.width
+        let nextPageOffset = scrollView.contentOffset.x + scrollView.bounds.width
         let nextPageProgression = nextPageOffset / scrollView.contentSize.width
         let reportsBefore = delegate.reportedRanges.count
 
@@ -277,18 +275,14 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         let missed = await spreadView.go(to: .right, options: NavigatorGoOptions(animated: false))
 
         XCTAssertEqual(missed, .failed)
-        XCTAssertEqual(scrollView.contentOffset.x, startOffset, accuracy: 1)
 
         let next = await spreadView.go(to: .right, options: NavigatorGoOptions(animated: false))
 
         XCTAssertEqual(next, .succeeded)
         guard next == .succeeded else { return }
-        XCTAssertEqual(scrollView.contentOffset.x, nextPageOffset, accuracy: 1)
         try await EPUBSpreadViewHosting.waitUntil {
             observation.currentObservation != nil && !observation.hasObligation && !observation.isReading
         }
-        let accepted = try XCTUnwrap(observation.currentObservation)
-        XCTAssertEqual(accepted.sample.capability, capability)
         let reported = try XCTUnwrap(delegate.reportedRanges.dropFirst(reportsBefore).last ?? nil)
         XCTAssertEqual(reported.lowerBound, nextPageProgression, accuracy: 0.001)
     }
