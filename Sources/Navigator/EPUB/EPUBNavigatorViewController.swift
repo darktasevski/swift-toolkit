@@ -605,21 +605,6 @@ open class EPUBNavigatorViewController: InputObservableViewController,
 
     private let onInitializedCallbacks = CompletionList()
 
-    private func initialized() async {
-        await withCheckedContinuation { continuation in
-            whenInitialized {
-                continuation.resume()
-            }
-        }
-    }
-
-    private func whenInitialized(_ callback: @escaping () -> Void) {
-        let callback = onInitializedCallbacks.add(callback)
-        if state != .initializing {
-            callback()
-        }
-    }
-
     @available(iOS 13.0, *)
     override open func buildMenu(with builder: UIMenuBuilder) {
         viewModel.editingActions.buildMenu(with: builder)
@@ -1078,11 +1063,15 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     }
 
     public func apply(decorations: [Decoration], in group: DecorationGroup) {
-        decorationApplyTaskQueue.submit(in: group) { [weak self] isSuperseding in
-            guard let self else { return }
-            await self.initialized()
+        onInitializedCallbacks.add { [weak self] in
+            self?.enqueueDecorationApply(decorations, in: group)
+        }
+    }
 
+    private func enqueueDecorationApply(_ decorations: [Decoration], in group: DecorationGroup) {
+        decorationApplyTaskQueue.submit(in: group) { [weak self] isSuperseding in
             guard
+                let self,
                 !Task.isCancelled,
                 let paginationView = self.paginationView
             else {
@@ -1228,39 +1217,40 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         callbacks.append(onActivated)
         decorationCallbacks[group] = callbacks
 
-        Task {
-            await decorationApplyTaskQueue.replay(in: group) { [weak self] in
-                guard let self else { return }
-                await self.initialized()
+        onInitializedCallbacks.add { [weak self] in
+            self?.enqueueDecorationInteractionReplay(in: group)
+        }
+    }
 
-                guard let paginationView = self.paginationView else { return }
-                // One deadline for the whole sweep: it spans every loaded spread and
-                // every reading-order index within each, so a per-command budget would
-                // scale the sweep's cost with the preload window.
-                let deadline = self.makeDecorationOperationDeadline()
-                let committed = self.decorations[group] ?? []
-                for (_, view) in paginationView.loadedViews {
-                    guard let spreadView = view as? EPUBSpreadView else { continue }
-                    for index in spreadView.spread.readingOrderIndices {
-                        guard
-                            let href = self.readingOrder.getOrNil(index)?.url(),
-                            let items = committed
-                            .filter({ $0.decoration.locator.href.isEquivalentTo(href) })
-                            .commandItems(styles: self.config.decorationTemplates)
-                        else {
-                            continue
-                        }
-                        _ = await Self.runDecorationReplayWrite(
-                            on: spreadView.readiness
-                        ) {
-                            _ = await spreadView.locatorCommandBridge.replaceDecorations(
-                                items,
-                                in: group,
-                                targetHREF: href,
-                                activable: true,
-                                deadline: deadline
-                            )
-                        }
+    private func enqueueDecorationInteractionReplay(in group: DecorationGroup) {
+        decorationApplyTaskQueue.enqueueReplay(in: group) { [weak self] in
+            guard let self, let paginationView = self.paginationView else { return }
+            // One deadline for the whole sweep: it spans every loaded spread and
+            // every reading-order index within each, so a per-command budget would
+            // scale the sweep's cost with the preload window.
+            let deadline = self.makeDecorationOperationDeadline()
+            let committed = self.decorations[group] ?? []
+            for (_, view) in paginationView.loadedViews {
+                guard let spreadView = view as? EPUBSpreadView else { continue }
+                for index in spreadView.spread.readingOrderIndices {
+                    guard
+                        let href = self.readingOrder.getOrNil(index)?.url(),
+                        let items = committed
+                        .filter({ $0.decoration.locator.href.isEquivalentTo(href) })
+                        .commandItems(styles: self.config.decorationTemplates)
+                    else {
+                        continue
+                    }
+                    _ = await Self.runDecorationReplayWrite(
+                        on: spreadView.readiness
+                    ) {
+                        _ = await spreadView.locatorCommandBridge.replaceDecorations(
+                            items,
+                            in: group,
+                            targetHREF: href,
+                            activable: true,
+                            deadline: deadline
+                        )
                     }
                 }
             }
@@ -1426,7 +1416,7 @@ extension EPUBNavigatorViewController: EPUBNavigatorViewModelDelegate {
     }
 
     func epubNavigatorViewModel(_ viewModel: EPUBNavigatorViewModel, applyCSSSettings script: String) {
-        whenInitialized { [weak self] in
+        onInitializedCallbacks.add { [weak self] in
             guard let paginationView = self?.paginationView else {
                 return
             }

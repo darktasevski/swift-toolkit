@@ -31,10 +31,14 @@ final class DecorationApplyTaskQueue {
     /// mutation. The operation is created immediately but reads navigator state
     /// only after its predecessor completes.
     func replay(in group: DecorationGroup, operation: @escaping @MainActor () async -> Void) async {
-        let task = enqueue(in: group, cancelsPredecessor: false) { _ in
+        await enqueueReplay(in: group, operation: operation).value
+    }
+
+    @discardableResult
+    func enqueueReplay(in group: DecorationGroup, operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        enqueue(in: group, cancelsPredecessor: false) { _ in
             await operation()
         }
-        await task.value
     }
 
     @discardableResult

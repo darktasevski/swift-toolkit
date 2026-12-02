@@ -19,7 +19,30 @@ final class EPUBNavigatorInitializationLifetimeTests: XCTestCase {
         try await assertClosedNavigatorIsReleased(changeCSSSettings: true)
     }
 
-    private func assertClosedNavigatorIsReleased(changeCSSSettings: Bool) async throws {
+    func testClosingReaderWithPendingDecorationObservationReleasesNavigator() async throws {
+        try await assertClosedNavigatorIsReleased(changeCSSSettings: false) { navigator in
+            navigator.observeDecorationInteractions(inGroup: "epub-highlights") { _ in }
+        }
+    }
+
+    func testClosingReaderWithPendingDecorationApplyReleasesNavigator() async throws {
+        let href = try XCTUnwrap(RelativeURL(path: "chapter.html"))
+        try await assertClosedNavigatorIsReleased(changeCSSSettings: false) { navigator in
+            let decoration = Decoration(
+                id: "highlight",
+                locator: Locator(href: href, mediaType: .html),
+                style: .highlight()
+            )
+            navigator.apply(decorations: [decoration], in: "epub-highlights")
+            // Let the queue start while the window still owns the navigator.
+            try await ContinuousClock().sleep(for: .milliseconds(100))
+        }
+    }
+
+    private func assertClosedNavigatorIsReleased(
+        changeCSSSettings: Bool,
+        beforeClose: ((EPUBNavigatorViewController) async throws -> Void)? = nil
+    ) async throws {
         let positionsRequested = expectation(description: "The positions service was called")
         let positions = HeldPositionsService(onRequest: { positionsRequested.fulfill() })
         defer { positions.release() }
@@ -43,6 +66,10 @@ final class EPUBNavigatorInitializationLifetimeTests: XCTestCase {
 
         if changeCSSSettings {
             navigator?.submitPreferences(EPUBPreferences(fontSize: 1.5))
+        }
+
+        if let beforeClose {
+            try await beforeClose(XCTUnwrap(navigator))
         }
 
         weak var closedNavigator = navigator
