@@ -1909,10 +1909,9 @@ const PROGRESSION_LANDING_TOLERANCE = 1;
 // for, not a stable offset, which a smooth scroll that has not started yet also
 // has. The target must lie within the scrollport: the web process reports an
 // overscrolled write's offset unclamped until the UI process clamps it. A late
-// frame ends neither of its waits, because a failed position command fails its
-// document (a command superseded meanwhile answers `cancelled`): the deadline
-// ends it as `paintTimeout`, and the viewport wait's frame cap ends it as
-// `viewportNotReady`.
+// frame can still settle a valid jump. The deadline ends the wait as
+// `paintTimeout` and the viewport frame cap ends it as `viewportNotReady`.
+// A superseded command answers `cancelled`.
 async function navigateProgression(command, token, signal, deadlineAt) {
   requireOnlyKeys(command, NAVIGATE_PROGRESSION_KEYS);
   if (
