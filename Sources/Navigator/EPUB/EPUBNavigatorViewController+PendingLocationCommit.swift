@@ -22,8 +22,8 @@ enum EPUBSpreadLocationWork: Equatable, Sendable {
     case idle
     /// A hint window, a read or an obligation.
     case working
-    /// Nothing is read before a named event: the observation is unavailable,
-    /// or its capability hand-off is missing.
+    /// Nothing is read before a named event: readiness failed, the
+    /// observation is unavailable, or the capability hand-off is missing.
     case blocked
 }
 

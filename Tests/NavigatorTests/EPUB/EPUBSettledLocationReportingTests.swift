@@ -2871,6 +2871,30 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         XCTAssertFalse(commit.deadlinePassed, "The wait did not hear its spread block")
     }
 
+    func test_pendingCommitWaitsReturnTheLastLocationWhenSpreadReadinessFails() async throws {
+        let reader = try await openReader()
+        let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        let location = try XCTUnwrap(reader.navigator.currentLocation)
+        let writer = try XCTUnwrap(spread.readiness.acquirePositionWriter())
+        spread.locationObservation.request()
+
+        let alreadyWaiting = Task { @MainActor in
+            await reader.navigator.awaitPendingLocationCommit()
+        }
+        defer { alreadyWaiting.cancel() }
+        try await reader.waitFor("a commit wait during the position write") {
+            reader.navigator.locationPublication.commitWaiterCount == 1
+        }
+
+        spread.readiness.finishMutation(writer, outcome: .failed)
+
+        let newWait = await reader.navigator.awaitPendingLocationCommit()
+        let existingWait = await alreadyWaiting.value
+        let expected = EPUBPendingLocationCommit(location: location, deadlinePassed: false)
+        XCTAssertTrue(newWait == expected, "A new Close did not settle at the last committed location")
+        XCTAssertTrue(existingWait == expected, "A pending Close did not settle when the spread failed")
+    }
+
     func test_aPendingCommitWaitHearsTheCurrentSpread() async throws {
         let reader = try await openReader()
         let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
