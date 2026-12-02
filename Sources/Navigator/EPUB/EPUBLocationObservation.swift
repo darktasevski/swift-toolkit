@@ -120,8 +120,7 @@ enum EPUBObservationEligibility: Equatable, Sendable {
     case eligible(EPUBSpreadFrameCapability)
     /// The user is dragging or the content is decelerating.
     case nativeMotion
-    /// Readiness is pending, or a position command is in flight. Each settles
-    /// with a request of its own.
+    /// The spread has no ready document, or a position command is in flight.
     case unsettled
     /// The current readiness generation failed. A new load must replace it.
     case readinessFailed
@@ -271,8 +270,11 @@ final class EPUBLocationObservation {
 
     /// What this spread still owes the navigator's publication.
     var pendingWork: EPUBSpreadLocationWork {
-        if unavailability != nil || isRegistrationMissing || eligibility() == .readinessFailed {
+        if unavailability != nil || isRegistrationMissing {
             return .blocked
+        }
+        if eligibility() == .readinessFailed {
+            return .readinessFailed
         }
         if hasObligation || active != nil || hintWindowDeadline != nil {
             return .working

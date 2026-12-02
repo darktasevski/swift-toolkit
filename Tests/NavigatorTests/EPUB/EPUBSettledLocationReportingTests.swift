@@ -2895,6 +2895,50 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         XCTAssertTrue(existingWait == expected, "A pending Close did not settle when the spread failed")
     }
 
+    func test_pendingCommitWaitFollowsAnInFlightJumpAwayFromAFailedSpread() async throws {
+        let reader = try await openReader(minimumScreens: 4, positioned: true)
+        let navigator = reader.navigator
+        let pagination = try XCTUnwrap(navigator.paginationView)
+        let source = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        try await reader.waitFor("the next chapter to preload") {
+            (pagination.loadedViews[1] as? EPUBSpreadView)?.isCommandReady == true
+        }
+        try await waitForPaginationLoaderExit(pagination)
+        let target = try XCTUnwrap(pagination.loadedViews[1] as? EPUBReflowableSpreadView)
+        let targetWriter = try XCTUnwrap(target.readiness.acquirePositionWriter())
+        defer { target.readiness.release(targetWriter) }
+
+        let destination = Locator(href: Self.nextChapterHREF.anyURL, mediaType: .html)
+        let jump = Task {
+            await navigator.goToLocator(destination, options: NavigatorGoOptions(animated: false))
+        }
+        defer { jump.cancel() }
+        try await reader.waitFor("a jump still positioning its destination") {
+            !pagination.isUserInteractionEnabled && pagination.currentView === source
+        }
+        let sourceWriter = try XCTUnwrap(source.readiness.acquirePositionWriter())
+        source.locationObservation.request()
+        source.readiness.finishMutation(sourceWriter, outcome: .failed)
+
+        let result = PendingCommitResult()
+        let wait = Task { @MainActor in
+            result.commit = await navigator.awaitPendingLocationCommit()
+        }
+        defer { wait.cancel() }
+        try await reader.waitFor("the commit wait to enter or return") {
+            navigator.locationPublication.commitWaiterCount == 1 || result.commit != nil
+        }
+        XCTAssertNil(result.commit, "Close settled before the jump could publish the destination")
+
+        target.readiness.release(targetWriter)
+        let outcome = await jump.value
+        XCTAssertEqual(outcome, .succeeded)
+        await wait.value
+        let commit = try XCTUnwrap(result.commit)
+        XCTAssertFalse(commit.deadlinePassed)
+        XCTAssertEqual(commit.location?.href, destination.href)
+    }
+
     func test_aPendingCommitWaitHearsTheCurrentSpread() async throws {
         let reader = try await openReader()
         let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
