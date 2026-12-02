@@ -1218,39 +1218,42 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         decorationCallbacks[group] = callbacks
 
         onInitializedCallbacks.add { [weak self] in
-            self?.enqueueDecorationInteractionReplay(in: group)
+            self?.scheduleDecorationInteractionReplay(in: group)
         }
     }
 
-    private func enqueueDecorationInteractionReplay(in group: DecorationGroup) {
-        decorationApplyTaskQueue.enqueueReplay(in: group) { [weak self] in
-            guard let self, let paginationView = self.paginationView else { return }
-            // One deadline for the whole sweep: it spans every loaded spread and
-            // every reading-order index within each, so a per-command budget would
-            // scale the sweep's cost with the preload window.
-            let deadline = self.makeDecorationOperationDeadline()
-            let committed = self.decorations[group] ?? []
-            for (_, view) in paginationView.loadedViews {
-                guard let spreadView = view as? EPUBSpreadView else { continue }
-                for index in spreadView.spread.readingOrderIndices {
-                    guard
-                        let href = self.readingOrder.getOrNil(index)?.url(),
-                        let items = committed
-                        .filter({ $0.decoration.locator.href.isEquivalentTo(href) })
-                        .commandItems(styles: self.config.decorationTemplates)
-                    else {
-                        continue
-                    }
-                    _ = await Self.runDecorationReplayWrite(
-                        on: spreadView.readiness
-                    ) {
-                        _ = await spreadView.locatorCommandBridge.replaceDecorations(
-                            items,
-                            in: group,
-                            targetHREF: href,
-                            activable: true,
-                            deadline: deadline
-                        )
+    private func scheduleDecorationInteractionReplay(in group: DecorationGroup) {
+        // Applies submitted on the same actor turn must still be able to supersede each other.
+        Task { [queue = decorationApplyTaskQueue, weak self] in
+            await queue.replay(in: group) { [weak self] in
+                guard let self, let paginationView = self.paginationView else { return }
+                // One deadline for the whole sweep: it spans every loaded spread and
+                // every reading-order index within each, so a per-command budget would
+                // scale the sweep's cost with the preload window.
+                let deadline = self.makeDecorationOperationDeadline()
+                let committed = self.decorations[group] ?? []
+                for (_, view) in paginationView.loadedViews {
+                    guard let spreadView = view as? EPUBSpreadView else { continue }
+                    for index in spreadView.spread.readingOrderIndices {
+                        guard
+                            let href = self.readingOrder.getOrNil(index)?.url(),
+                            let items = committed
+                            .filter({ $0.decoration.locator.href.isEquivalentTo(href) })
+                            .commandItems(styles: self.config.decorationTemplates)
+                        else {
+                            continue
+                        }
+                        _ = await Self.runDecorationReplayWrite(
+                            on: spreadView.readiness
+                        ) {
+                            _ = await spreadView.locatorCommandBridge.replaceDecorations(
+                                items,
+                                in: group,
+                                targetHREF: href,
+                                activable: true,
+                                deadline: deadline
+                            )
+                        }
                     }
                 }
             }

@@ -252,11 +252,14 @@ Upstream's reflowable spread caches the first and last numbers the page world po
 `EPUBNavigatorViewController.viewDidLoad()` holds the positions loader across the
 await and captures the navigator weakly. `CompletionList` keeps pending CSS
 updates, decoration applies, and decoration interaction replays with the
-navigator until initialization completes. Applies and replays enter
-`DecorationApplyTaskQueue` in registration order when the navigator is ready.
+navigator until initialization completes. Applies then enter the existing
+per-group queue. Interaction replays keep their asynchronous handoff, which
+lets a newer apply supersede an older one on the same main-actor turn.
 
 `EPUBNavigatorInitializationLifetimeTests` holds the positions service and
-checks deallocation after closing with each kind of pending work.
+checks deallocation after closing with each kind of pending work. A kept-open
+navigator renders queued decorations and preserves supersession across observer
+registration.
 The positions and CSS lifetime fixes can be ported upstream independently of
 the fork's decoration queue.
 

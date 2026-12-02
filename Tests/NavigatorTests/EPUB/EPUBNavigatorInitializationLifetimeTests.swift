@@ -39,6 +39,82 @@ final class EPUBNavigatorInitializationLifetimeTests: XCTestCase {
         }
     }
 
+    func testOpenReaderRendersLatestDecorationAfterPositionsLoadAndAcrossObserverRegistration() async throws {
+        let href = try XCTUnwrap(RelativeURL(path: "chapter.html"))
+        let positionsRequested = expectation(description: "The positions service was called")
+        let positions = HeldPositionsService(onRequest: { positionsRequested.fulfill() })
+        defer { positions.release() }
+        let publication = Publication(
+            manifest: Manifest(
+                metadata: Metadata(title: "Initialization lifetime"),
+                readingOrder: [Link(href: href.string, mediaType: .html)]
+            ),
+            container: SingleResourceContainer(
+                resource: DataResource(string: "<html><body><p id='target'>Sample text</p></body></html>"),
+                at: href.anyURL
+            ),
+            servicesBuilder: PublicationServicesBuilder(positions: { _ in positions })
+        )
+        var renderedIDs: [String] = []
+        let navigator = try EPUBNavigatorViewController(
+            publication: publication,
+            initialLocation: nil,
+            config: .init(decorationTemplates: [.highlight: .init(layout: .bounds, element: { decoration in
+                renderedIDs.append(decoration.id)
+                return "<div data-test-decoration='\(decoration.id)'></div>"
+            })])
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = navigator
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        navigator.loadViewIfNeeded()
+        await fulfillment(of: [positionsRequested], timeout: 5)
+
+        let locator = Locator(
+            href: href,
+            mediaType: .html,
+            locations: .init(otherLocations: ["cssSelector": .string("#target")])
+        )
+        let group = "epub-highlights"
+        navigator.apply(decorations: [Decoration(id: "initial", locator: locator, style: .highlight())], in: group)
+        positions.release()
+        let initial = try await waitForRenderedDecorations(["initial"], in: navigator)
+        XCTAssertEqual(initial, ["initial"], "The pending decoration must render once positions are available")
+
+        navigator.apply(decorations: [Decoration(id: "superseded", locator: locator, style: .highlight())], in: group)
+        navigator.observeDecorationInteractions(inGroup: group) { _ in }
+        navigator.apply(decorations: [Decoration(id: "latest", locator: locator, style: .highlight())], in: group)
+        let latest = try await waitForRenderedDecorations(["latest"], in: navigator)
+        XCTAssertEqual(latest, ["latest"], "The latest decoration must replace the previous decoration")
+        XCTAssertFalse(renderedIDs.contains("superseded"), "Observer registration must not prevent the latest apply from superseding the older one")
+    }
+
+    private func waitForRenderedDecorations(
+        _ expected: [String],
+        in navigator: EPUBNavigatorViewController
+    ) async throws -> [String] {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(10))
+        var decorationIDs: [String] = []
+        while clock.now < deadline {
+            let result = await navigator.evaluateJavaScript(
+                "Array.from(document.querySelectorAll('[data-test-decoration]'), node => node.dataset.testDecoration)"
+            )
+            if case let .success(value) = result, let ids = value as? [String] {
+                decorationIDs = ids
+                if ids == expected {
+                    break
+                }
+            }
+            try await clock.sleep(for: .milliseconds(20))
+        }
+        return decorationIDs
+    }
+
     private func assertClosedNavigatorIsReleased(
         changeCSSSettings: Bool,
         beforeClose: ((EPUBNavigatorViewController) async throws -> Void)? = nil
