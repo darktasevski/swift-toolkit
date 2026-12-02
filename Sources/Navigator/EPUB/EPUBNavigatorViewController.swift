@@ -554,8 +554,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         // the current resource. We can use this to go to the next resource.
         view.accessibilityTraits.insert(.causesPageTurn)
 
-        Task {
-            await initialize()
+        Task { [weak self, loadPositionsByReadingOrder] in
+            let positions = await loadPositionsByReadingOrder()
+            self?.initialize(with: positions)
         }
     }
 
@@ -580,9 +581,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         }
     }
 
-    private func initialize() async {
+    private func initialize(with positions: ReadResult<[[Locator]]>) {
         do {
-            positionsByReadingOrder = try await loadPositionsByReadingOrder().get()
+            positionsByReadingOrder = try positions.get()
         } catch {
             EPUBPageWorldLog.report(.positionsLoadFailed, withholding: error)
         }
@@ -1425,10 +1426,8 @@ extension EPUBNavigatorViewController: EPUBNavigatorViewModelDelegate {
     }
 
     func epubNavigatorViewModel(_ viewModel: EPUBNavigatorViewModel, applyCSSSettings script: String) {
-        Task {
-            await initialized()
-
-            guard let paginationView = paginationView else {
+        whenInitialized { [weak self] in
+            guard let paginationView = self?.paginationView else {
                 return
             }
 
