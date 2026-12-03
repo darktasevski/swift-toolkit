@@ -205,10 +205,9 @@ The same `NormalizingPDFContentIterator` seam also feeds `ContentSearchService`,
 
 ### Locator Precision
 
-The PDF TTS implementation navigates at page granularity:
+An ordinary PDF locator starts Read Aloud at page granularity. Each content element carries a one-based `page=N` fragment, a position, and resource progression.
 
-- **Page-level positioning** - Each element carries the page number (1-based) as a `page=N` fragment plus `position`.
-- **Progression values** - Accurate progression values within the resource for smooth navigation.
+To resume at a sentence, save the full utterance locator from a `.playing` state once the engine reports a word range. Pass it to `PublicationSpeechSynthesizer.start(from:)` for the next start. If the saved sentence cue is absent or no longer matches the page's text, the synthesizer uses the ordinary page-level start.
 
 ### Limitations
 
