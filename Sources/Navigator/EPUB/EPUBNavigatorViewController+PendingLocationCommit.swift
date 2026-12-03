@@ -26,7 +26,7 @@ enum EPUBSpreadLocationWork: Equatable, Sendable {
     /// or the capability hand-off is missing.
     case blocked
     /// This spread cannot read again until a new load.
-    case readinessFailed
+    case needsLoad
 }
 
 public extension EPUBNavigatorViewController {

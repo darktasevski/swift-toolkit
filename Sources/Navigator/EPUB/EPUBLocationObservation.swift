@@ -122,8 +122,9 @@ enum EPUBObservationEligibility: Equatable, Sendable {
     case nativeMotion
     /// The spread has no ready document, or a position command is in flight.
     case unsettled
-    /// The current readiness generation failed. A new load must replace it.
-    case readinessFailed
+    /// The spread's document failed or was invalidated. Only a new load
+    /// brings back one to read.
+    case needsLoad
 }
 
 /// What grants one recovery cycle, and so ends an unavailability or a
@@ -273,8 +274,8 @@ final class EPUBLocationObservation {
         if unavailability != nil || isRegistrationMissing {
             return .blocked
         }
-        if eligibility() == .readinessFailed {
-            return .readinessFailed
+        if eligibility() == .needsLoad {
+            return .needsLoad
         }
         if hasObligation || active != nil || hintWindowDeadline != nil {
             return .working
@@ -327,7 +328,7 @@ final class EPUBLocationObservation {
             calibration = nil
             invalidate()
         }
-        // Readiness can fail while the observation still owes the same read.
+        // Readiness can fail or be invalidated while the observation still owes the same read.
         onPendingWorkChange?()
     }
 
@@ -471,7 +472,7 @@ final class EPUBLocationObservation {
             if waitingOutNativeMotion, hintWindowDeadline == nil {
                 armHintWindow()
             }
-        case .unsettled, .readinessFailed:
+        case .unsettled, .needsLoad:
             break
         }
     }

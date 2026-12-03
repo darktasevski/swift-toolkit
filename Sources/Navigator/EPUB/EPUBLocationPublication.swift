@@ -292,7 +292,7 @@ final class EPUBLocationPublication {
         switch spreadWork() {
         case .blocked:
             return false
-        case .readinessFailed:
+        case .needsLoad:
             return hasNavigatorWork
         case .working:
             return true

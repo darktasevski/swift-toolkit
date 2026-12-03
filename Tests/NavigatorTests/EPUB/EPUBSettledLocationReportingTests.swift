@@ -2893,6 +2893,32 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         XCTAssertTrue(existingWait == expected, "A pending Close did not settle when the spread failed")
     }
 
+    /// A terminated web content process invalidates readiness, and its reload waits
+    /// for the app to become active: Close must not wait for it.
+    func test_pendingCommitWaitsReturnTheLastLocationWhenSpreadReadinessIsInvalidated() async throws {
+        let reader = try await openReader()
+        let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        let location = try XCTUnwrap(reader.navigator.currentLocation)
+        let writer = try XCTUnwrap(spread.readiness.acquirePositionWriter())
+        spread.locationObservation.request()
+
+        let alreadyWaiting = Task { @MainActor in
+            await reader.navigator.awaitPendingLocationCommit()
+        }
+        defer { alreadyWaiting.cancel() }
+        try await reader.waitFor("a commit wait during the position write") {
+            reader.navigator.locationPublication.commitWaiterCount == 1
+        }
+
+        spread.readiness.invalidate()
+
+        let newWait = await reader.navigator.awaitPendingLocationCommit()
+        let existingWait = await alreadyWaiting.value
+        let expected = EPUBPendingLocationCommit(location: location, deadlinePassed: false)
+        XCTAssertTrue(newWait == expected, "A new Close waited for a spread that needs a load")
+        XCTAssertTrue(existingWait == expected, "A pending Close did not settle when the spread was invalidated")
+    }
+
     func test_pendingCommitWaitFollowsAnInFlightJumpAwayFromAFailedSpread() async throws {
         let reader = try await openReader(minimumScreens: 4, positioned: true)
         let navigator = reader.navigator
