@@ -66,9 +66,25 @@ Carried since the v3.9.0 sync. Upstream #792 added the official `PDFResourceCont
 
 ## Read Aloud resumes at the saved sentence
 
-Upstream starts the first forward read at the first sentence of the content element the iterator returns for the start locator: a whole PDF page, an EPUB element. `PublicationSpeechSynthesizer.start(from:)` passes its locator to the first `loadNextUtterances`, which seeds the cursor at the utterance whose `href` and `Locator.Text` (the sentence plus the tokenizer's before/after context) equal the locator's, and at the element's start when none does.
+Upstream starts the first forward read at the first sentence of the content element the iterator returns for the start locator: a whole PDF page, an EPUB element. The fork starts at the utterance whose `href` and `Locator.Text` (the sentence plus the tokenizer's before/after context) equal the locator's, and at the element's start when none does.
 
-`Tests/NavigatorTests/TTS/PublicationSpeechSynthesizerRestartTests.swift` restarts from the serialized locator of a page's or paragraph's second sentence, and from one whose text no longer matches.
+### New files
+
+| Path | Purpose | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Navigator/TTS/PublicationSpeechSynthesizer+Restart.swift` | `resumeIndex(from:in:)`: the index of the utterance matching the start locator, else 0. | Yes: any Readium app that saves an utterance locator restarts at its element's first sentence. |
+
+### Modified upstream files
+
+| Path | Change | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Navigator/TTS/PublicationSpeechSynthesizer.swift` | `start(from:)` passes its locator through `playNextUtterance(_:from:)` and `nextUtterance(_:from:)` to the first `loadNextUtterances(_:from:)`, whose forward start index calls `resumeIndex(from:in:)`. Later loads pass no locator. | With the new file. |
+
+### Tests
+
+| Path | Coverage |
+| --- | --- |
+| `Tests/NavigatorTests/TTS/PublicationSpeechSynthesizerRestartTests.swift` | Restarts at the serialized locator of a PDF page's second sentence (stopping and restarting the same synthesizer) and of an EPUB paragraph's (a new synthesizer); a locator whose text no longer matches starts at the page. |
 
 ## EPUB image and link menus
 

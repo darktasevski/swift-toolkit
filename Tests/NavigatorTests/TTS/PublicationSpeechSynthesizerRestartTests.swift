@@ -15,13 +15,20 @@ import UIKit
 struct PublicationSpeechSynthesizerRestartTests {
     private static let sentences = ["The gate opens.", "A heron crosses the river.", "The bridge is empty."]
 
+    /// Stops and restarts the same synthesizer, as a host does after an interruption.
     @Test
     func restartUsesTheSentenceWithinThePDFPage() async throws {
         let (publication, page) = try makePDF(pages: ["On the first page.", Self.sentences.joined(separator: " ")])
-        let saved = try await savedSecondSentence(of: publication, from: page)
+        let (synthesizer, engine) = try makeSynthesizer(publication)
+        defer { synthesizer.stop() }
+        let saved = try await savedSecondSentence(synthesizer, engine, from: page)
         #expect(saved.locations.page == 2)
 
-        #expect(try await firstRequest(of: publication, from: saved) == Self.sentences[1])
+        synthesizer.stop()
+        synthesizer.start(from: saved)
+        try await waitForEngine(engine, count: 3)
+
+        #expect(engine.requests[2] == Self.sentences[1])
     }
 
     @Test
@@ -41,17 +48,19 @@ struct PublicationSpeechSynthesizerRestartTests {
         #expect(try await firstRequest(of: publication, from: stale) == Self.sentences[0])
     }
 
+    private func savedSecondSentence(of publication: Publication, from start: Locator?) async throws -> Locator {
+        let (synthesizer, engine) = try makeSynthesizer(publication)
+        defer { synthesizer.stop() }
+        return try await savedSecondSentence(synthesizer, engine, from: start)
+    }
+
     /// Speaks the first two sentences from `start` and returns the second one's locator as a host
     /// persists it: serialized once the engine reported a word range.
-    private func savedSecondSentence(of publication: Publication, from start: Locator?) async throws -> Locator {
-        let engine = RestartEngine()
-        let synthesizer = try #require(PublicationSpeechSynthesizer(
-            publication: publication,
-            audioSession: RestartAudioSession(),
-            engineFactory: { engine }
-        ))
-        defer { synthesizer.stop() }
-
+    private func savedSecondSentence(
+        _ synthesizer: PublicationSpeechSynthesizer,
+        _ engine: RestartEngine,
+        from start: Locator?
+    ) async throws -> Locator {
         synthesizer.start(from: start)
         try await waitForEngine(engine, count: 1)
         try #require(engine.requests == [Self.sentences[0]])
@@ -59,25 +68,30 @@ struct PublicationSpeechSynthesizerRestartTests {
         try await waitForEngine(engine, count: 2)
         engine.reportFirstRange()
         guard case let .playing(utterance, range: .some) = synthesizer.state else {
-            Issue.record("The engine did not report a speech range for the second sentence.")
-            throw CancellationError()
+            throw NoSpeechRange()
         }
         let decoded = try Locator(jsonString: utterance.locator.jsonString())
         return try #require(decoded)
     }
 
+    /// Starts a new synthesizer from `start`, as a host does after a relaunch.
     private func firstRequest(of publication: Publication, from start: Locator) async throws -> String? {
+        let (synthesizer, engine) = try makeSynthesizer(publication)
+        defer { synthesizer.stop() }
+
+        synthesizer.start(from: start)
+        try await waitForEngine(engine, count: 1)
+        return engine.requests.first
+    }
+
+    private func makeSynthesizer(_ publication: Publication) throws -> (PublicationSpeechSynthesizer, RestartEngine) {
         let engine = RestartEngine()
         let synthesizer = try #require(PublicationSpeechSynthesizer(
             publication: publication,
             audioSession: RestartAudioSession(),
             engineFactory: { engine }
         ))
-        defer { synthesizer.stop() }
-
-        synthesizer.start(from: start)
-        try await waitForEngine(engine, count: 1)
-        return engine.requests.first
+        return (synthesizer, engine)
     }
 
     private func makePDF(pages: [String]) throws -> (Publication, Locator) {
@@ -126,6 +140,9 @@ struct PublicationSpeechSynthesizerRestartTests {
         try #require(engine.requests.count == count)
     }
 }
+
+/// The engine reported no word range for the utterance it was speaking.
+private struct NoSpeechRange: Error {}
 
 @MainActor
 private final class RestartEngine: TTSEngine {

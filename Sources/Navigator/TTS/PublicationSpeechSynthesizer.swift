@@ -387,13 +387,7 @@ public class PublicationSpeechSynthesizer: Loggable {
                 list: nextUtterances,
                 startIndex: {
                     switch direction {
-                    case .forward:
-                        // A saved utterance locator names its sentence by its text and context;
-                        // any other start locator matches none and starts at the element.
-                        return startLocator
-                            .flatMap { start in
-                                nextUtterances.firstIndex { $0.locator.href == start.href && $0.locator.text == start.text }
-                            } ?? 0
+                    case .forward: return Self.resumeIndex(from: startLocator, in: nextUtterances)
                     case .backward: return nextUtterances.count - 1
                     }
                 }()
