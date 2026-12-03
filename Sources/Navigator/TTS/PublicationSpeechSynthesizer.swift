@@ -194,7 +194,7 @@ public class PublicationSpeechSynthesizer: Loggable {
 
         currentTask?.cancel()
         publicationIterator = publication.content(from: startLocator)?.iterator()
-        replaceTask { await self.playNextUtterance(.forward) }
+        replaceTask { await self.playNextUtterance(.forward, from: startLocator) }
     }
 
     /// Stops the synthesizer.
@@ -280,8 +280,8 @@ public class PublicationSpeechSynthesizer: Loggable {
     private var utterances: CursorList<Utterance> = CursorList()
 
     /// Plays the next utterance in the given `direction`.
-    private func playNextUtterance(_ direction: Direction) async {
-        let utterance = await nextUtterance(direction)
+    private func playNextUtterance(_ direction: Direction, from startLocator: Locator? = nil) async {
+        let utterance = await nextUtterance(direction, from: startLocator)
         // A command that superseded this task owns the state now.
         guard !Task.isCancelled else {
             return
@@ -360,9 +360,9 @@ public class PublicationSpeechSynthesizer: Loggable {
     }
 
     /// Gets the next utterance in the given `direction`, or null when reaching the beginning or the end.
-    private func nextUtterance(_ direction: Direction) async -> Utterance? {
+    private func nextUtterance(_ direction: Direction, from startLocator: Locator? = nil) async -> Utterance? {
         guard let utterance = utterances.next(direction) else {
-            if await loadNextUtterances(direction) {
+            if await loadNextUtterances(direction, from: startLocator) {
                 return await nextUtterance(direction)
             }
             return nil
@@ -371,7 +371,7 @@ public class PublicationSpeechSynthesizer: Loggable {
     }
 
     /// Loads the utterances for the next publication `ContentElement` item in the given `direction`.
-    private func loadNextUtterances(_ direction: Direction) async -> Bool {
+    private func loadNextUtterances(_ direction: Direction, from startLocator: Locator?) async -> Bool {
         do {
             var nextUtterances: [Utterance] = []
             while nextUtterances.isEmpty {
@@ -387,7 +387,7 @@ public class PublicationSpeechSynthesizer: Loggable {
                 list: nextUtterances,
                 startIndex: {
                     switch direction {
-                    case .forward: return 0
+                    case .forward: return Self.resumeIndex(from: startLocator, in: nextUtterances)
                     case .backward: return nextUtterances.count - 1
                     }
                 }()
