@@ -247,6 +247,23 @@ Upstream's reflowable spread caches the first and last numbers the page world po
 | `Tests/NavigatorTests/EPUB/EPUBScrollAnimationCoordinatorTests.swift` | The animation coordinator resumes only the matching request on cancellation, a stale request or waiter cannot clear a newer one, and a superseded wait's fallback leaves the newer wait to its own timer. |
 | `Tests/NavigatorTests/EPUB/EPUBViewportAndLocationCalculatorTests.swift` (upstream file) | Adds the single-resource locator. |
 
+## A closed EPUB navigator can release while positions are loading
+
+`EPUBNavigatorViewController.viewDidLoad()` holds the positions loader across the
+await and captures the navigator weakly. `CompletionList` keeps pending CSS
+updates, decoration applies, and decoration interaction replays with the
+navigator until initialization completes. Applies then enter the existing
+per-group queue. Interaction replays keep their asynchronous handoff, which
+lets a newer apply supersede an older one on the same main-actor turn.
+
+`EPUBNavigatorInitializationLifetimeTests` holds the positions service and
+checks deallocation after closing with each kind of pending work. A kept-open
+navigator renders queued decorations and preserves supersession across observer
+registration.
+Upstream #958 already applies CSS updates from a weak `whenInitialized`
+callback. The positions fix can be ported upstream independently of the fork's
+decoration queue.
+
 ## Speech synthesizer isolation (backport of upstream #808 and #832)
 
 `PublicationSpeechSynthesizer` wrote `state` from the host's thread (`pause()`, `stop()`, called on

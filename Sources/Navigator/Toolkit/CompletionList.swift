@@ -4,44 +4,24 @@
 //  available in the top-level LICENSE file of the project.
 //
 
-import Foundation
-
-/// Accumulates completion blocks.
-/// This can be useful when an API is waiting for something before performing an action, and wants
-/// to delay callers' completion blocks until ready.
-///
-/// ```
-/// private let completions = CompletionList()
-///
-/// func performSomething(completion: (() -> Void)? = nil) {
-///     let completion = completions.add(completion)
-///     ...
-/// }
-/// ```
+/// Holds work until an owner completes initialization.
+@MainActor
 final class CompletionList {
-    private var blocks: [() -> Void] = []
+    private var pending: [() -> Void]? = []
 
-    /// Adds the given `completion` block the list.
-    ///
-    /// - Returns: A new block that will call all the registered completion blocks.
-    @discardableResult
-    func add(_ completion: (() -> Void)?) -> () -> Void {
-        if let completion = completion {
-            blocks.append(completion)
-        }
-
-        return {
-            self.complete()
+    func add(_ completion: @escaping () -> Void) {
+        if pending != nil {
+            pending?.append(completion)
+        } else {
+            completion()
         }
     }
 
-    /// Calls all the registered completion blocks.
     func complete() {
-        DispatchQueue.main.async {
-            for block in self.blocks {
-                block()
-            }
-            self.blocks.removeAll()
+        guard let pending else { return }
+        self.pending = nil
+        for completion in pending {
+            completion()
         }
     }
 }

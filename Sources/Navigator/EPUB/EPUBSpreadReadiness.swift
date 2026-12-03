@@ -108,6 +108,7 @@ final class EPUBSpreadReadiness {
     enum MutationOutcome: Equatable, Sendable {
         case succeeded
         case superseded
+        case positionMiss
         case failed
     }
 
@@ -298,8 +299,9 @@ final class EPUBSpreadReadiness {
     }
 
     /// Finishes a runtime write against the retained frame capability.
-    /// Supersession is a successful hand-off to a known successor, while an
-    /// actual write failure makes the document unavailable.
+    /// Supersession and a position miss leave the document current, so they
+    /// release; only a write failure fails it. A writer joined to an
+    /// initialization cannot publish `.ready` while the root lease is held.
     func finishMutation(
         _ lease: WriterLease,
         outcome: MutationOutcome
@@ -312,7 +314,7 @@ final class EPUBSpreadReadiness {
         }
 
         switch outcome {
-        case .succeeded, .superseded:
+        case .succeeded, .superseded, .positionMiss:
             release(lease)
         case .failed:
             fail(ifCurrent: lease.generation)

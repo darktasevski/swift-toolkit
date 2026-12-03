@@ -1890,9 +1890,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         XCTAssertLessThan(started.duration(to: clock.now), .seconds(1), "The superseded jump waited for its landing")
     }
 
-    /// A page script's own `pagehide` aborts no command: a jump waiting for its
-    /// landing still lands. A failed position command fails its document, so
-    /// a page that could abort one could stop every later page turn.
+    /// A jump still lands when the page script dispatches its own `pagehide`.
     func test_aPageScriptsPagehideLeavesAJumpLanding() async throws {
         let page = try await openProgressionPage(.leftToRightPages)
         try await page.register(EPUBSpreadFrameCapability())

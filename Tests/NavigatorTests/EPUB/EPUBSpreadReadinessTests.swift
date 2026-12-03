@@ -22,6 +22,41 @@ final class EPUBSpreadReadinessTests: XCTestCase {
         XCTAssertEqual(readiness.state, .loading(generation: second))
     }
 
+    /// A joined writer's miss leaves the root initialization to decide readiness.
+    func testPositionMissDuringInitializationThenRootFailureFails() throws {
+        let (readiness, root, generation, _) = try initializationAfterAJoinedPositionMiss()
+
+        readiness.finishInitialization(root, outcome: .failed)
+
+        XCTAssertEqual(readiness.state, .failed(generation: generation))
+    }
+
+    func testPositionMissDuringInitializationThenRootSuccessIsReady() throws {
+        let (readiness, root, generation, capability) = try initializationAfterAJoinedPositionMiss()
+
+        readiness.finishInitialization(root, outcome: .succeeded)
+
+        XCTAssertEqual(readiness.state, .ready(generation: generation, frameCapability: capability))
+    }
+
+    private func initializationAfterAJoinedPositionMiss() throws -> (
+        EPUBSpreadReadiness,
+        EPUBSpreadReadiness.WriterLease,
+        EPUBSpreadReadiness.Generation,
+        EPUBSpreadFrameCapability
+    ) {
+        let readiness = EPUBSpreadReadiness()
+        let generation = readiness.beginLoading()
+        let capability = EPUBSpreadFrameCapability()
+        let root = try XCTUnwrap(readiness.beginInitialization(for: generation, frameCapability: capability))
+        let positionWriter = try XCTUnwrap(readiness.acquirePositionWriter())
+
+        readiness.finishMutation(positionWriter, outcome: .positionMiss)
+
+        XCTAssertEqual(readiness.state, .initializing(generation: generation, activeWriterLeases: 1))
+        return (readiness, root, generation, capability)
+    }
+
     /// Every transition reaches the observer, in order, as the state it left
     /// readiness in.
     func testEveryStateChangeIsReportedInOrder() throws {
