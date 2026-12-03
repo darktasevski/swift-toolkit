@@ -184,13 +184,16 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString characterRange: NSRange, utterance avUtterance: AVSpeechUtterance) {
         guard
             let task = (avUtterance as? TaskUtterance)?.task,
-            characterRange.upperBound <= task.utterance.text.count,
-            let range = Range(characterRange, in: task.utterance.text)
+            let range = Self.speechRange(characterRange, in: task.utterance.text)
         else {
             return
         }
 
         on(.willSpeakRange(range, task: task))
+    }
+
+    nonisolated static func speechRange(_ range: NSRange, in text: String) -> Range<String.Index>? {
+        Range(range, in: text)
     }
 
     // MARK: State machine
