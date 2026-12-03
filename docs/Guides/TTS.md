@@ -98,6 +98,10 @@ if let start = await navigator.firstVisibleElementLocator() {
 }
 ```
 
+### Resuming at a saved utterance
+
+To resume where the reader stopped, save the locator of the utterance in the `.playing` state and pass it back to `start(from:)`. The synthesizer starts at the sentence whose resource and text context (`Locator.Text`) equal the saved locator's, within the content element the iterator returns for it: a PDF page or an EPUB element. When no sentence matches, for example a locator from a navigator or text that changed since it was saved, playback starts at the beginning of that element.
+
 ### Highlighting the currently spoken utterance
 
 If you want to highlight or underline the current utterance on the page, you can apply a `Decoration` on the utterance locator with a `DecorableNavigator`.
@@ -205,9 +209,7 @@ The same `NormalizingPDFContentIterator` seam also feeds `ContentSearchService`,
 
 ### Locator Precision
 
-An ordinary PDF locator starts Read Aloud at page granularity. Each content element carries a one-based `page=N` fragment, a position, and resource progression.
-
-To resume at a sentence, save the full utterance locator from a `.playing` state once the engine reports a word range. Pass it to `PublicationSpeechSynthesizer.start(from:)` for the next start. If the saved sentence cue is absent or no longer matches the page's text, the synthesizer uses the ordinary page-level start.
+A PDF locator starts Read Aloud at page granularity. Each content element carries a one-based `page=N` fragment, a position, and resource progression. A saved utterance locator resumes at its sentence within the page (see [Resuming at a saved utterance](#resuming-at-a-saved-utterance)).
 
 ### Limitations
 

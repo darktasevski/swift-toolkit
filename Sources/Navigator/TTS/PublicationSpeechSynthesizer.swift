@@ -379,15 +379,21 @@ public class PublicationSpeechSynthesizer: Loggable {
                     return false
                 }
 
-                let tokens = try tokenize(content).flatMap { utterances(for: $0) }
-                nextUtterances = PDFUtteranceLocation.indexed(tokens, in: content.locator)
+                nextUtterances = try tokenize(content)
+                    .flatMap { utterances(for: $0) }
             }
 
             utterances = CursorList(
                 list: nextUtterances,
                 startIndex: {
                     switch direction {
-                    case .forward: return PDFUtteranceLocation.resumeIndex(from: startLocator, in: nextUtterances)
+                    case .forward:
+                        // A saved utterance locator names its sentence by its text and context;
+                        // any other start locator matches none and starts at the element.
+                        return startLocator
+                            .flatMap { start in
+                                nextUtterances.firstIndex { $0.locator.href == start.href && $0.locator.text == start.text }
+                            } ?? 0
                     case .backward: return nextUtterances.count - 1
                     }
                 }()
