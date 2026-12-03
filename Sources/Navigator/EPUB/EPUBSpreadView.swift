@@ -107,11 +107,11 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     let readiness = EPUBSpreadReadiness()
     private var spreadLoadTask: Task<Void, Never>?
 
-    /// Latest runtime CSS settings, replayed newest-wins if a rapid sequence
-    /// (e.g. a font-size slider drag) arrives while one apply is in flight.
-    /// `nil` is the never-applied initial value.
-    private let pendingCSSMutation = EPUBLatestMutation<String?>(initialValue: nil)
-    private var cssMutationTask: Task<Void, Never>?
+    // Not private: read and written by `EPUBSpreadView+CSSSettings.swift`.
+    var pendingCSSSettings: String?
+    var cssMutationTask: Task<Void, Never>?
+    var cssWriterLease: EPUBSpreadReadiness.WriterLease?
+    weak var cssBackgroundScene: UIScene?
 
     private struct MainFrameNavigationRecord {
         let navigation: WKNavigation
@@ -206,6 +206,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         registerJSMessages()
 
         NotificationCenter.default.addObserver(self, selector: #selector(voiceOverStatusDidChange), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneDidEnterBackground(_:)), name: UIScene.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneWillEnterForeground(_:)), name: UIScene.willEnterForegroundNotification, object: nil)
 
         updateActivityIndicator()
         loadSpread()
@@ -223,7 +225,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
         spreadLoadTask?.cancel()
         spreadLoadTask = nil
-        cssMutationTask?.cancel()
+        discardCSSMutation()
         cssMutationTask = nil
         readiness.invalidate()
 
@@ -355,6 +357,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         publicationMenu.dismiss()
         spreadLoadTask?.cancel()
         spreadLoadTask = nil
+        discardCSSMutation()
         let generation = readiness.beginLoading()
         locatorCommandBridge.beginDocument()
         mainFrameLoadDidBegin(generation)
@@ -774,76 +777,6 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         assert(Thread.isMainThread, "User settings must be updated from the main thread")
     }
 
-    /// Applies a runtime CSS settings change (font family, theme, font size,
-    /// publisher styles) as a generation-bound, latest-wins same-document
-    /// mutation. Acquiring a position writer transitions the spread
-    /// ready → initializing → ready in a new generation, so an in-flight precise
-    /// landing is superseded rather than racing the reflow, and any later
-    /// command awaits the settle through command readiness. Rapid changes
-    /// coalesce newest-wins — the view model sends the FULL property snapshot,
-    /// so coalescing never drops an earlier change's properties.
-    ///
-    /// A spread that is still loading applies the change once it publishes
-    /// command readiness (its load generation resolves to `.ready` unchanged),
-    /// so an offscreen neighbor mid-load is not left on stale CSS. A terminal or
-    /// replaced document (a reload, invalidation, or failure supersedes it)
-    /// drops out.
-    func applyCSSSettings(_ script: String) {
-        pendingCSSMutation.update(script)
-        let predecessor = cssMutationTask
-        predecessor?.cancel()
-        cssMutationTask = Task { @MainActor [weak self] in
-            await predecessor?.value
-            guard let self else { return }
-
-            if !self.readiness.isCommandReady {
-                guard case .ready = await self.readiness.waitForCommandReadiness(
-                    for: self.readiness.generation
-                ) else {
-                    return
-                }
-            }
-            guard
-                !Task.isCancelled,
-                let writerLease = self.readiness.acquirePositionWriter()
-            else {
-                return
-            }
-            let deadline = self.resolveInitializationStabilityDeadline(for: .ownCap)
-
-            let succeeded = await self.pendingCSSMutation.applyLatest { latest in
-                guard let latest else { return true }
-                return await self.applyCSSScript(latest, until: deadline)
-            }
-            self.readiness.finishMutation(
-                writerLease,
-                outcome: Self.cssMutationOutcome(
-                    succeeded: succeeded,
-                    cancelled: Task.isCancelled
-                )
-            )
-        }
-    }
-
-    /// Maps a CSS settings mutation's apply result to a readiness outcome. A
-    /// cancelled mutation is a supersession — a newer settings change or a
-    /// teardown replaced it — so it releases its lease cleanly and the document
-    /// stays command-ready; only a genuine, non-cancelled apply failure revokes
-    /// it. Success takes precedence over a late cancellation. Mirrors the
-    /// extract-and-pin shape of `readinessGateDisposition`.
-    static func cssMutationOutcome(
-        succeeded: Bool,
-        cancelled: Bool
-    ) -> EPUBSpreadReadiness.MutationOutcome {
-        if succeeded {
-            return .succeeded
-        } else if cancelled {
-            return .superseded
-        } else {
-            return .failed
-        }
-    }
-
     /// Applies the CSS settings script into the live document, returning whether
     /// it succeeded. The reflowable spread overrides this to also await the
     /// resulting layout reflow, so command readiness is not republished until
@@ -1191,6 +1124,7 @@ extension EPUBSpreadView: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        discardCSSMutation()
         readiness.invalidate()
         locatorCommandBridge.invalidateDocument()
         delegate?.spreadViewDidTerminate()
