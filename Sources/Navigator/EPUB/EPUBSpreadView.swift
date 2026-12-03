@@ -107,10 +107,11 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     let readiness = EPUBSpreadReadiness()
     private var spreadLoadTask: Task<Void, Never>?
 
-    private var pendingCSSSettings: String?
-    private var cssMutationTask: Task<Void, Never>?
-    private var cssWriterLease: EPUBSpreadReadiness.WriterLease?
-    private var isCSSRenderingActive: Bool
+    // Not private: read and written by `EPUBSpreadView+CSSSettings.swift`.
+    var pendingCSSSettings: String?
+    var cssMutationTask: Task<Void, Never>?
+    var cssWriterLease: EPUBSpreadReadiness.WriterLease?
+    weak var cssBackgroundScene: UIScene?
 
     private struct MainFrameNavigationRecord {
         let navigation: WKNavigation
@@ -148,7 +149,6 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         self.spread = spread
         self.animatedLoad = animatedLoad
         self.stabilityBudget = stabilityBudget
-        isCSSRenderingActive = UIApplication.shared.applicationState == .active
 
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
@@ -206,8 +206,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         registerJSMessages()
 
         NotificationCenter.default.addObserver(self, selector: #selector(voiceOverStatusDidChange), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(suspendCSSRendering), name: UIApplication.willResignActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(resumeCSSRendering), name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneDidEnterBackground(_:)), name: UIScene.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneWillEnterForeground(_:)), name: UIScene.willEnterForegroundNotification, object: nil)
 
         updateActivityIndicator()
         loadSpread()
@@ -775,80 +775,6 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     /// To override in subclasses.
     func applySettings() {
         assert(Thread.isMainThread, "User settings must be updated from the main thread")
-    }
-
-    /// Applies a runtime CSS settings change (font family, theme, font size,
-    /// publisher styles) as a generation-bound, latest-wins same-document
-    /// mutation. Acquiring a position writer transitions the spread
-    /// ready → initializing → ready in a new generation, so an in-flight precise
-    /// landing is superseded rather than racing the reflow, and any later
-    /// command awaits the settle through command readiness. Rapid changes
-    /// coalesce newest-wins — the view model sends the FULL property snapshot,
-    /// so coalescing never drops an earlier change's properties.
-    ///
-    /// A spread that is still loading applies the change once it publishes
-    /// command readiness (its load generation resolves to `.ready` unchanged),
-    /// so an offscreen neighbor mid-load is not left on stale CSS. A terminal or
-    /// replaced document (a reload, invalidation, or failure supersedes it)
-    /// drops out.
-    func applyCSSSettings(_ script: String) {
-        pendingCSSSettings = script
-        scheduleCSSMutation()
-    }
-
-    @objc private func suspendCSSRendering() {
-        isCSSRenderingActive = false
-        cssMutationTask?.cancel()
-    }
-
-    @objc private func resumeCSSRendering() {
-        isCSSRenderingActive = true
-        scheduleCSSMutation()
-    }
-
-    private func scheduleCSSMutation() {
-        guard isCSSRenderingActive, pendingCSSSettings != nil else { return }
-        let predecessor = cssMutationTask
-        predecessor?.cancel()
-        cssMutationTask = Task { @MainActor [weak self] in
-            await predecessor?.value
-            guard !Task.isCancelled else { return }
-            await self?.applyPendingCSSSettings()
-        }
-    }
-
-    private func applyPendingCSSSettings() async {
-        if cssWriterLease == nil {
-            guard
-                case .ready = await readiness.waitForCommandReadiness(for: readiness.generation),
-                !Task.isCancelled
-            else {
-                return
-            }
-            cssWriterLease = readiness.acquirePositionWriter()
-        }
-        guard
-            let lease = cssWriterLease,
-            case .initializing(lease.generation, _) = readiness.state,
-            let script = pendingCSSSettings
-        else {
-            return
-        }
-
-        let deadline = resolveInitializationStabilityDeadline(for: .ownCap)
-        let succeeded = await applyCSSScript(script, until: deadline)
-        // The CSS may already have changed the DOM. Keep the lease until the
-        // newest snapshot settles, even if WebKit stops rendering in between.
-        guard !Task.isCancelled else { return }
-        pendingCSSSettings = nil
-        cssWriterLease = nil
-        readiness.finishMutation(lease, outcome: succeeded ? .succeeded : .failed)
-    }
-
-    private func discardCSSMutation() {
-        cssMutationTask?.cancel()
-        pendingCSSSettings = nil
-        cssWriterLease = nil
     }
 
     /// Applies the CSS settings script into the live document, returning whether

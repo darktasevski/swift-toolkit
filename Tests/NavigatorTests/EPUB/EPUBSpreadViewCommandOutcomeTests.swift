@@ -572,18 +572,19 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         )
     }
 
-    func testRuntimeCSSWaitsForActivationAndAppliesOnlyTheNewestSnapshot() async throws {
+    func testRuntimeCSSWaitsForTheForegroundAndAppliesOnlyTheNewestSnapshot() async throws {
         let budget = StabilityBudgetMintLog()
         let spreadView = makeReflowableSpreadView(stabilityBudget: budget.budget(milliseconds: 60000))
         defer { spreadView.clear() }
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         spreadView.layoutIfNeeded()
         try await initializeReflowableSpread(spreadView)
+        let (window, scene) = try await hostInScene(spreadView)
+        defer { window.isHidden = true }
         let initialState = spreadView.readiness.state
         let initialDeadlines = budget.count(.ownCap)
 
-        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
-        defer { NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil) }
+        spreadView.sceneDidEnterBackground(Notification(name: UIScene.didEnterBackgroundNotification, object: scene))
         spreadView.applyCSSSettings("document.documentElement.dataset.cssProbe = 'old';")
         spreadView.applyCSSSettings("document.documentElement.dataset.cssProbe = (document.documentElement.dataset.cssProbe ?? '') + 'new';")
 
@@ -592,7 +593,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertEqual(spreadView.readiness.state, initialState)
         XCTAssertEqual(budget.count(.ownCap), initialDeadlines)
 
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        spreadView.sceneWillEnterForeground(Notification(name: UIScene.willEnterForegroundNotification, object: scene))
         try await EPUBSpreadViewHosting.waitUntil {
             spreadView.readiness.isCommandReady && spreadView.readiness.state != initialState
         }
@@ -601,14 +602,15 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertEqual(budget.count(.ownCap), initialDeadlines + 1)
     }
 
-    func testRuntimeCSSInterruptedByInactivityResettlesTheSameDocument() async throws {
+    func testRuntimeCSSInterruptedByTheBackgroundResettlesTheSameDocument() async throws {
         let budget = StabilityBudgetMintLog()
         let spreadView = makeReflowableSpreadView(stabilityBudget: budget.budget(milliseconds: 60000))
         defer { spreadView.clear() }
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         spreadView.layoutIfNeeded()
         try await initializeReflowableSpread(spreadView)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        let (window, scene) = try await hostInScene(spreadView)
+        defer { window.isHidden = true }
         let capability = try XCTUnwrap(spreadView.readiness.currentFrameCapability)
         let initialDeadlines = budget.count(.ownCap)
         try await blockAnimationFrames(in: spreadView)
@@ -618,8 +620,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertEqual(firstWrite, "applied")
         let mutationGeneration = spreadView.readiness.generation
 
-        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
-        defer { NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil) }
+        spreadView.sceneDidEnterBackground(Notification(name: UIScene.didEnterBackgroundNotification, object: scene))
         _ = try await spreadView.webView.callAsyncJavaScript(
             """
             window.requestAnimationFrame = () => { throw new Error('test inactive renderer'); };
@@ -639,7 +640,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertEqual(inactiveOutcome, .timedOut)
         try await releaseAnimationFrames(in: spreadView)
 
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        spreadView.sceneWillEnterForeground(Notification(name: UIScene.willEnterForegroundNotification, object: scene))
         try await EPUBSpreadViewHosting.waitUntil { spreadView.readiness.isCommandReady }
         XCTAssertEqual(
             spreadView.readiness.state,
@@ -650,13 +651,33 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertEqual(budget.count(.ownCap), initialDeadlines + 2)
     }
 
-    func testRuntimeCSSLayoutFailureWhileActiveRevokesReadiness() async throws {
+    /// Another window's scene leaving says nothing about this spread's renderer.
+    func testRuntimeCSSIgnoresAnotherSceneEnteringTheBackground() async throws {
         let spreadView = makeReflowableSpreadView()
         defer { spreadView.clear() }
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         spreadView.layoutIfNeeded()
         try await initializeReflowableSpread(spreadView)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        let (window, _) = try await hostInScene(spreadView)
+        defer { window.isHidden = true }
+        let initialState = spreadView.readiness.state
+
+        spreadView.sceneDidEnterBackground(Notification(name: UIScene.didEnterBackgroundNotification, object: NSObject()))
+        spreadView.applyCSSSettings("document.documentElement.dataset.cssProbe = 'applied';")
+
+        try await EPUBSpreadViewHosting.waitUntil {
+            spreadView.readiness.isCommandReady && spreadView.readiness.state != initialState
+        }
+        let appliedValue = try await cssProbe(in: spreadView)
+        XCTAssertEqual(appliedValue, "applied")
+    }
+
+    func testRuntimeCSSLayoutFailureInTheForegroundRevokesReadiness() async throws {
+        let spreadView = makeReflowableSpreadView()
+        defer { spreadView.clear() }
+        spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
+        spreadView.layoutIfNeeded()
+        try await initializeReflowableSpread(spreadView)
         try await makeLayoutStabilityCheckFail(in: spreadView)
 
         spreadView.applyCSSSettings("document.documentElement.dataset.cssProbe = 'applied';")
@@ -1646,6 +1667,17 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             in: nil,
             contentWorld: .page
         )
+    }
+
+    /// Hosts `spreadView` in a visible window and returns that window's scene, the one whose
+    /// background and foreground the spread follows. Call it after initialization: a hosted spread
+    /// enables its page messages and would initialize itself. Waits out the inset write the new
+    /// window's safe area starts.
+    private func hostInScene(_ spreadView: EPUBSpreadView) async throws -> (UIWindow, UIScene) {
+        let window = EPUBSpreadViewHosting.host(spreadView)
+        let scene = try XCTUnwrap(window.windowScene, "Setup: the host window has no scene")
+        try await EPUBSpreadViewHosting.waitUntil { spreadView.readiness.isCommandReady }
+        return (window, scene)
     }
 
     private func cssProbe(in spreadView: EPUBSpreadView, waitingFor expected: String? = nil) async throws -> String? {
