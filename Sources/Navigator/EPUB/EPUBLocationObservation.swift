@@ -120,9 +120,11 @@ enum EPUBObservationEligibility: Equatable, Sendable {
     case eligible(EPUBSpreadFrameCapability)
     /// The user is dragging or the content is decelerating.
     case nativeMotion
-    /// Readiness is not ready, or a position command is in flight. Each
-    /// settles with a request of its own.
+    /// The spread has no ready document, or a position command is in flight.
     case unsettled
+    /// The spread's document failed or was invalidated. Only a new load
+    /// brings back one to read.
+    case needsLoad
 }
 
 /// What grants one recovery cycle, and so ends an unavailability or a
@@ -272,6 +274,9 @@ final class EPUBLocationObservation {
         if unavailability != nil || isRegistrationMissing {
             return .blocked
         }
+        if eligibility() == .needsLoad {
+            return .needsLoad
+        }
         if hasObligation || active != nil || hintWindowDeadline != nil {
             return .working
         }
@@ -323,6 +328,8 @@ final class EPUBLocationObservation {
             calibration = nil
             invalidate()
         }
+        // Readiness can fail or be invalidated while the observation still owes the same read.
+        onPendingWorkChange?()
     }
 
     /// The bridge's location transport reported `event`.
@@ -465,7 +472,7 @@ final class EPUBLocationObservation {
             if waitingOutNativeMotion, hintWindowDeadline == nil {
                 armHintWindow()
             }
-        case .unsettled:
+        case .unsettled, .needsLoad:
             break
         }
     }
