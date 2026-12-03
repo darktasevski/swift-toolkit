@@ -260,8 +260,9 @@ lets a newer apply supersede an older one on the same main-actor turn.
 checks deallocation after closing with each kind of pending work. A kept-open
 navigator renders queued decorations and preserves supersession across observer
 registration.
-The positions and CSS lifetime fixes can be ported upstream independently of
-the fork's decoration queue.
+Upstream #958 already applies CSS updates from a weak `whenInitialized`
+callback. The positions fix can be ported upstream independently of the fork's
+decoration queue.
 
 ## Speech synthesizer isolation (backport of upstream #808 and #832)
 
