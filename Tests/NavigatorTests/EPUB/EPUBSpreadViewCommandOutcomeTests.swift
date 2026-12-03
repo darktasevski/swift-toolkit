@@ -253,32 +253,38 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertTrue(spreadView.readiness.isCommandReady)
     }
 
-    func testReflowablePageTurnScriptFailureInvalidatesReadiness() async throws {
-        let spreadView = makeReflowableSpreadView()
-        spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
-        spreadView.layoutIfNeeded()
-        try await initializeReflowableSpread(spreadView)
+    func testAReflowablePageTurnAfterAMissedLandingReportsItsMeasuredPage() async throws {
+        let (spreadView, delegate) = try await openObservedReflowableSpread()
+        let observation = try XCTUnwrap(spreadView.builtLocationObservation)
+        let scrollView = spreadView.scrollView
+        let nextPageOffset = scrollView.contentOffset.x + scrollView.bounds.width
+        let nextPageProgression = nextPageOffset / scrollView.contentSize.width
+        let reportsBefore = delegate.reportedRanges.count
+
+        // Drop one displacement without failing the script so the landing proof itself misses.
         _ = try await spreadView.webView.callAsyncJavaScript(
-            "window.scrollBy = () => { throw new Error('page turn failed'); }; return true;",
+            """
+            const scrollBy = window.scrollBy;
+            window.scrollBy = () => { window.scrollBy = scrollBy; };
+            """,
             arguments: [:],
             in: nil,
             contentWorld: .page
         )
-        // The position writer advances readiness exactly once before it runs the
-        // page-turn script, which fails synchronously without an observation hook.
-        let expectedFailureGeneration = spreadView.readiness.generation &+ 1
 
-        let outcome = await spreadView.go(
-            to: .right,
-            options: NavigatorGoOptions(animated: false)
-        )
+        let missed = await spreadView.go(to: .right, options: NavigatorGoOptions(animated: false))
 
-        XCTAssertEqual(outcome, .failed)
-        assertCommandCapabilityRevoked(
-            in: spreadView,
-            expectedGeneration: expectedFailureGeneration,
-            "Failed page turn republished command readiness"
-        )
+        XCTAssertEqual(missed, .failed)
+
+        let next = await spreadView.go(to: .right, options: NavigatorGoOptions(animated: false))
+
+        XCTAssertEqual(next, .succeeded)
+        guard next == .succeeded else { return }
+        try await EPUBSpreadViewHosting.waitUntil {
+            observation.currentObservation != nil && !observation.hasObligation && !observation.isReading
+        }
+        let reported = try XCTUnwrap(delegate.reportedRanges.dropFirst(reportsBefore).last ?? nil)
+        XCTAssertEqual(reported.lowerBound, nextPageProgression, accuracy: 0.001)
     }
 
     func testCancellingReflowablePageTurnReturnsCancelledAndInvalidatesReadiness() async throws {
@@ -1183,22 +1189,9 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertNil(spreadView.publicationInput())
     }
 
-    /// An initialization whose placement jump misses fails its spread: only an
-    /// applied command places it. The spread's pending placement is `.start`
-    /// from the outset. The frame registers first, so the jump runs as a
-    /// command, and the command world measures no scroll width, so it misses
-    /// before writing.
-    func testAnInitializationWhosePlacementJumpMissesFails() async throws {
+    func testAnInitializationWhosePlacementJumpMissesKeepsTheSpreadHidden() async throws {
         let (spreadView, _) = try await loadObservedReflowableSpread()
-        let registrations = RegistrationRecorder(spreadView.locatorCommandBridge)
         let generation = spreadView.readiness.generation
-        let capability = EPUBSpreadFrameCapability()
-        let rootLease = try XCTUnwrap(spreadView.readiness.beginInitialization(
-            for: generation,
-            frameCapability: capability
-        ))
-        spreadView.locatorCommandBridge.setFrameCapability(capability)
-        try await EPUBSpreadViewHosting.waitUntil { registrations.capabilities == [capability] }
         _ = try await spreadView.webView.callAsyncJavaScript(
             """
             globalThis.__scrollWidthReads = 0;
@@ -1215,9 +1208,18 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             contentWorld: EPUBLocatorCommandBridge.contentWorld
         )
 
-        spreadView.applySettings()
-        let outcome = await spreadView.initializeSpread()
-        spreadView.readiness.finishInitialization(rootLease, outcome: outcome)
+        // The unhosted WebView loaded before its spreadLoaded handler was installed.
+        let hostWindow = EPUBSpreadViewHosting.host(spreadView)
+        defer { hostWindow.isHidden = true }
+        _ = try await spreadView.webView.callAsyncJavaScript(
+            "webkit.messageHandlers.spreadLoaded.postMessage({});",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        try await EPUBSpreadViewHosting.waitUntil {
+            spreadView.readiness.isCommandReady || spreadView.readiness.state == .failed(generation: generation)
+        }
 
         let scrollWidthReads = try await spreadView.webView.callAsyncJavaScript(
             "return globalThis.__scrollWidthReads;",
@@ -1229,8 +1231,8 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             try XCTUnwrap(scrollWidthReads), 0,
             "Setup: the initialization failed before its placement measured the page"
         )
-        XCTAssertEqual(outcome, .failed, "The spread initialized though its placement missed")
         XCTAssertEqual(spreadView.readiness.state, .failed(generation: generation))
+        XCTAssertEqual(spreadView.scrollView.alpha, 0, "The spread revealed itself without a proven placement")
     }
 
     /// A fixed spread publishes its full resources once ready, and tells its
