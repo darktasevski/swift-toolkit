@@ -721,10 +721,10 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         let mutationOutcome: EPUBSpreadReadiness.MutationOutcome
         if succeeded {
             mutationOutcome = .succeeded
-        } else if Task.isCancelled, ownership.isSupersessionAcknowledged {
-            mutationOutcome = .superseded
+        } else if Task.isCancelled {
+            mutationOutcome = ownership.isSupersessionAcknowledged ? .superseded : .failed
         } else {
-            mutationOutcome = .failed
+            mutationOutcome = .positionMiss
         }
         readiness.finishMutation(writerLease, outcome: mutationOutcome)
 
