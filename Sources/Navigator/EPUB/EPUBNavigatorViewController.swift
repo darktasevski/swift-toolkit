@@ -554,8 +554,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         // the current resource. We can use this to go to the next resource.
         view.accessibilityTraits.insert(.causesPageTurn)
 
-        Task {
-            await initialize()
+        Task { [weak self, loadPositionsByReadingOrder] in
+            let positions = await loadPositionsByReadingOrder()
+            self?.initialize(with: positions)
         }
     }
 
@@ -580,9 +581,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         }
     }
 
-    private func initialize() async {
+    private func initialize(with positions: ReadResult<[[Locator]]>) {
         do {
-            positionsByReadingOrder = try await loadPositionsByReadingOrder().get()
+            positionsByReadingOrder = try positions.get()
         } catch {
             EPUBPageWorldLog.report(.positionsLoadFailed, withholding: error)
         }
@@ -603,21 +604,6 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     }
 
     private let onInitializedCallbacks = CompletionList()
-
-    private func initialized() async {
-        await withCheckedContinuation { continuation in
-            whenInitialized {
-                continuation.resume()
-            }
-        }
-    }
-
-    private func whenInitialized(_ callback: @escaping () -> Void) {
-        let callback = onInitializedCallbacks.add(callback)
-        if state != .initializing {
-            callback()
-        }
-    }
 
     @available(iOS 13.0, *)
     override open func buildMenu(with builder: UIMenuBuilder) {
@@ -1077,11 +1063,15 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     }
 
     public func apply(decorations: [Decoration], in group: DecorationGroup) {
-        decorationApplyTaskQueue.submit(in: group) { [weak self] isSuperseding in
-            guard let self else { return }
-            await self.initialized()
+        onInitializedCallbacks.add { [weak self] in
+            self?.enqueueDecorationApply(decorations, in: group)
+        }
+    }
 
+    private func enqueueDecorationApply(_ decorations: [Decoration], in group: DecorationGroup) {
+        decorationApplyTaskQueue.submit(in: group) { [weak self] isSuperseding in
             guard
+                let self,
                 !Task.isCancelled,
                 let paginationView = self.paginationView
             else {
@@ -1227,12 +1217,16 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         callbacks.append(onActivated)
         decorationCallbacks[group] = callbacks
 
-        Task {
-            await decorationApplyTaskQueue.replay(in: group) { [weak self] in
-                guard let self else { return }
-                await self.initialized()
+        onInitializedCallbacks.add { [weak self] in
+            self?.scheduleDecorationInteractionReplay(in: group)
+        }
+    }
 
-                guard let paginationView = self.paginationView else { return }
+    private func scheduleDecorationInteractionReplay(in group: DecorationGroup) {
+        // Applies submitted on the same actor turn must still be able to supersede each other.
+        Task { [queue = decorationApplyTaskQueue, weak self] in
+            await queue.replay(in: group) { [weak self] in
+                guard let self, let paginationView = self.paginationView else { return }
                 // One deadline for the whole sweep: it spans every loaded spread and
                 // every reading-order index within each, so a per-command budget would
                 // scale the sweep's cost with the preload window.
@@ -1425,10 +1419,8 @@ extension EPUBNavigatorViewController: EPUBNavigatorViewModelDelegate {
     }
 
     func epubNavigatorViewModel(_ viewModel: EPUBNavigatorViewModel, applyCSSSettings script: String) {
-        Task {
-            await initialized()
-
-            guard let paginationView = paginationView else {
+        onInitializedCallbacks.add { [weak self] in
+            guard let paginationView = self?.paginationView else {
                 return
             }
 

@@ -42,7 +42,7 @@ Adds an IntersectionObserver-driven "topmost visible anchor" reporter so omnibus
 
 ## PDF content normalization
 
-Carried since the v3.9.0 sync. Upstream #792 added the official `PDFResourceContentIterator` (one `TextContentElement` per page) and `ContentSearchService`. The fork's earlier duplicate PDF iterator + sentence extractor were deleted in favour of upstream's; the only retained fork value is column-break rejoin + de-hyphenation, applied as a thin decorator at the content-iterator seam so it benefits both TTS and PDF search.
+Carried since the v3.9.0 sync. Upstream #792 added the official `PDFResourceContentIterator` (one `TextContentElement` per page) and `ContentSearchService`. The fork uses upstream's page iterator and adds column-break rejoining and de-hyphenation through a content-iterator decorator shared by TTS and PDF search.
 
 ### New files
 
@@ -63,6 +63,28 @@ Carried since the v3.9.0 sync. Upstream #792 added the official `PDFResourceCont
 | --- | --- |
 | `Tests/StreamerTests/Parser/PDF/PDFTextNormalizerTests.swift` | 6 tests: within-paragraph join, paragraph-break preservation, hyphenation, multiple blank lines, empty, single-line. |
 | `Tests/StreamerTests/Parser/PDF/NormalizingPDFContentIteratorTests.swift` | 6 tests: segment+highlight rejoin, hyphenation, locator preservation, end-of-iteration nil, non-text pass-through, `previous()` normalization. |
+
+## Read Aloud resumes at the saved sentence
+
+Upstream starts the first forward read at the first sentence of the content element the iterator returns for the start locator: a whole PDF page, an EPUB element. The fork starts at the utterance whose `href` and `Locator.Text` (the sentence plus the tokenizer's before/after context) equal the locator's, and at the element's start when none does.
+
+### New files
+
+| Path | Purpose | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Navigator/TTS/PublicationSpeechSynthesizer+Restart.swift` | `resumeIndex(from:in:)`: the index of the utterance matching the start locator, else 0. | Yes: any Readium app that saves an utterance locator restarts at its element's first sentence. |
+
+### Modified upstream files
+
+| Path | Change | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Navigator/TTS/PublicationSpeechSynthesizer.swift` | `start(from:)` passes its locator through `playNextUtterance(_:from:)` and `nextUtterance(_:from:)` to the first `loadNextUtterances(_:from:)`, whose forward start index calls `resumeIndex(from:in:)`. Later loads pass no locator. | With the new file. |
+
+### Tests
+
+| Path | Coverage |
+| --- | --- |
+| `Tests/NavigatorTests/TTS/PublicationSpeechSynthesizerRestartTests.swift` | Restarts at the serialized locator of a PDF page's second sentence (stopping and restarting the same synthesizer) and of an EPUB paragraph's (a new synthesizer); a locator whose text no longer matches starts at the page. |
 
 ## EPUB image and link menus
 
@@ -247,6 +269,23 @@ Upstream's reflowable spread caches the first and last numbers the page world po
 | `Tests/NavigatorTests/EPUB/EPUBScrollAnimationCoordinatorTests.swift` | The animation coordinator resumes only the matching request on cancellation, a stale request or waiter cannot clear a newer one, and a superseded wait's fallback leaves the newer wait to its own timer. |
 | `Tests/NavigatorTests/EPUB/EPUBViewportAndLocationCalculatorTests.swift` (upstream file) | Adds the single-resource locator. |
 
+## A closed EPUB navigator can release while positions are loading
+
+`EPUBNavigatorViewController.viewDidLoad()` holds the positions loader across the
+await and captures the navigator weakly. `CompletionList` keeps pending CSS
+updates, decoration applies, and decoration interaction replays with the
+navigator until initialization completes. Applies then enter the existing
+per-group queue. Interaction replays keep their asynchronous handoff, which
+lets a newer apply supersede an older one on the same main-actor turn.
+
+`EPUBNavigatorInitializationLifetimeTests` holds the positions service and
+checks deallocation after closing with each kind of pending work. A kept-open
+navigator renders queued decorations and preserves supersession across observer
+registration.
+Upstream #958 already applies CSS updates from a weak `whenInitialized`
+callback. The positions fix can be ported upstream independently of the fork's
+decoration queue.
+
 ## Speech synthesizer isolation (backport of upstream #808 and #832)
 
 `PublicationSpeechSynthesizer` wrote `state` from the host's thread (`pause()`, `stop()`, called on
@@ -256,7 +295,7 @@ could tear the enum's `Locator` payload; the host app's read-aloud view model cr
 `SIGSEGV` in `URL.absoluteString`, reached from `Locator.jsonString()`, during a full Catalyst test
 run. Upstream gave the type one owner, the main actor, in two steps: #808 (`250cbadbb`) isolated the
 synthesizer, and #832 (`566f3a617`, "Migrate `ReadiumNavigator` to Swift 6") isolated `TTSEngine`
-and `AVTTSEngine`. Both are in 4.0.0-alpha.1. This branch carries the TTS slice of both, plus four
+and `AVTTSEngine`. Both are in 4.0.0-alpha.1. This branch carries the TTS slice of both, plus
 fixes upstream does not have.
 
 ### Modified upstream files
@@ -265,7 +304,7 @@ fixes upstream does not have.
 | --- | --- | --- |
 | `Sources/Navigator/TTS/PublicationSpeechSynthesizer.swift` | From #808: `@MainActor` on the class, the delegate called synchronously from `state`'s `didSet` and the engine-failure path, `defaultTokenizerFactory` `nonisolated` (#808's own state; #832 later drops it under Swift 6). Fork adaptation: `EngineFactory` is `@MainActor () -> TTSEngine`, because a Swift 5.10 default argument cannot call the main-actor `AVTTSEngine()` initializer; upstream keeps `() -> TTSEngine` and relies on Swift 6's isolated default arguments. Fork fixes: a playback task that a later command superseded never writes `state` or `utterances` and never reaches the engine; each new task waits for the one it replaces before it touches the content iterator, so one task at a time uses it; `next()`/`previous()` move the cursor at once when the utterance is loaded, so each skip still moves one utterance; a word-range report refines only the utterance being played, so one reported after a pause cannot bring `.playing` back. The `isolated deinit` ends the audio session before the synthesizer is freed (§ Audio playback starts meet a gate). | Isolation: upstream already. Fixes: yes. |
 | `Sources/Navigator/TTS/TTSEngine.swift` | From #832: `@MainActor` on the protocol. | Upstream already (#832). |
-| `Sources/Navigator/TTS/AVTTSEngine.swift` | From #832: `@MainActor` on the class, the cancellation handler hops to the main actor before it touches the state machine, and the `AVSpeechSynthesizerDelegate` conformance is `@preconcurrency`, in an extension. The nested `Task` class (#832's `@MainActor SpeechTask`) is not renamed or isolated, so the hop is spelled `_Concurrency.Task`. Fork fixes: `speak` called from an already-cancelled task returns without reaching AVFoundation, and every task the state machine drops is finished, so no `speak` call is left waiting forever. | Isolation: upstream already. Fixes: yes. |
+| `Sources/Navigator/TTS/AVTTSEngine.swift` | From #832: `@MainActor` on the class, the cancellation handler hops to the main actor before it touches the state machine, and the `AVSpeechSynthesizerDelegate` conformance is `@preconcurrency`, in an extension. The nested `Task` class (#832's `@MainActor SpeechTask`) is not renamed or isolated, so the hop is spelled `_Concurrency.Task`. Fork fixes: `speak` called from an already-cancelled task returns without reaching AVFoundation, and every task the state machine drops is finished, so no `speak` call is left waiting forever. `speechRange(_:in:)` converts AVFoundation's UTF-16 offsets directly, so a valid range in text with combining marks reaches the caller. | Isolation: upstream already. Fixes: yes. |
 | `TestApp/Sources/Reader/Common/TTS/TTSViewModel.swift` | From #808: `@MainActor` on the class and on `Settings`' initializer, which reads the synthesizer, so the TestApp CI build still compiles. | Upstream already (#808). |
 
 Not carried: #808's audio-session half, a token-returning `start` and `end(with:)` that replace
@@ -278,7 +317,8 @@ and the synthesizer end their sessions from an `isolated deinit`. `AudioSession`
 
 | Path | Coverage |
 | --- | --- |
-| `Tests/NavigatorTests/TTS/PublicationSpeechSynthesizerStateTests.swift` | The delegate has heard `.playing` then `.paused` when `pause()` returns; a word range reported after a pause leaves it paused; two skips in a row move two utterances on and the superseded one never reaches the engine; a new utterance starts only once the engine has returned the one it interrupts. `AVTTSEngine` has no test: its task and utterance types are private and it drives the real `AVSpeechSynthesizer`. |
+| `Tests/NavigatorTests/TTS/PublicationSpeechSynthesizerStateTests.swift` | The delegate has heard `.playing` then `.paused` when `pause()` returns; a word range reported after a pause leaves it paused; two skips in a row move two utterances on and the superseded one never reaches the engine; a new utterance starts only once the engine has returned the one it interrupts. |
+| `Tests/NavigatorTests/TTS/AVTTSEngineSpeechRangeTests.swift` | The range converter selects a whole word with combining marks from its UTF-16 offsets. |
 
 ## Audio playback starts meet a gate, and a pause wins over a pending start
 
@@ -383,7 +423,7 @@ The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it ta
 10. In `EPUBNavigatorViewController._reloadSpreads()`, keep `let locator = locationPublication.rebuildLocation()`. Upstream reads `currentLocation`, which lags the measurement by a calculation; taking upstream's line silently restores a rebuild at the stale location, and only `test_aReloadBeforeAMoveIsPublishedRebuildsAtTheMovedToPage`, `test_aSecondReloadBeforeTheRebuiltSpreadMeasuresRebuildsWhereTheFirstDid` and `test_aFixedLayoutReloadBeforeATurnIsPublishedRebuildsAtTheTurnedToPage` in `EPUBSettledLocationReportingTests` would catch it. They skip when the web content process does not answer, and a run with some skips still reads green, so see all three pass. Likewise keep `progressionDidChange` as a hint that reads no numbers, `utils.js` measuring through `progression.js`, and both `progression(in:)` methods deleted: the reflowable override and the base one folded into `publicationInput()`, whose `0 ... 1` a reflowable caller would read as a position.
 11. Keep the `navigatorWillBeginUserNavigation(_:)` and `spreadViewWillBeginUserNavigation(_:)` requirements on `EPUBNavigatorDelegate` and `EPUBSpreadViewDelegate`, not only their defaults in `EPUBUserNavigationInput.swift`. Without the requirement the build still compiles, the calls dispatch statically to the empty default, and a host stops hearing native and VoiceOver input.
 
-12. A 4.0 merge takes upstream's isolation in `PublicationSpeechSynthesizer.swift`, `TTSEngine.swift` and `AVTTSEngine.swift`, and keeps the four fork fixes on top: the superseded-task guards and `replaceTask(_:)`, the synchronous cursor move in `skip(_:)`, the word-range guard in `play(_:)`, and `AVTTSEngine`'s early return and `finish()` calls. `PublicationSpeechSynthesizerStateTests` fails when one of the synthesizer's fixes is lost; nothing tests the engine's. The main-actor synthesizer also relies on the content iterators' `next()` running off the main actor, which Swift 5 rules give the fork's class iterators and upstream's `actor` iterators give 4.0; adopting `NonisolatedNonsendingByDefault` with class iterators would move PDF text extraction onto the main actor. Keep the synthesizer's `isolated deinit` too; `PublicationSpeechSynthesizerAudioSessionTests` fails without it.
+12. A 4.0 merge takes upstream's isolation in `PublicationSpeechSynthesizer.swift`, `TTSEngine.swift` and `AVTTSEngine.swift`, and keeps the fork's superseded-task guards and `replaceTask(_:)`, the synchronous cursor move in `skip(_:)`, the word-range guard in `play(_:)`, and `AVTTSEngine`'s early return and `finish()` calls. `PublicationSpeechSynthesizerStateTests` fails when one of those synthesizer fixes is lost. Keep `AVTTSEngine.speechRange(_:in:)`'s direct UTF-16 range conversion, covered by `AVTTSEngineSpeechRangeTests`. Also keep the locator threading from `start(from:)` into the initial forward `loadNextUtterances` and its text-matched start index, covered by `PublicationSpeechSynthesizerRestartTests`. The main-actor synthesizer relies on content iterator `next()` running off the main actor, which Swift 5 rules give the fork's class iterators and upstream's `actor` iterators give 4.0. Adopting `NonisolatedNonsendingByDefault` with class iterators would move PDF text extraction onto the main actor. Keep the synthesizer's `isolated deinit`, covered by `PublicationSpeechSynthesizerAudioSessionTests`.
 13. A merge that brings #808's audio-session half keeps what § Audio playback starts meet a gate needs from `AudioSession.swift` and `AudioNavigator.swift`: the session activates only from a start the gate admitted and before the engine plays, an interruption ending only calls the user's `play()`, one interruption observer, and an end that completes before it returns. Upstream's `setActive(true)` at an interruption's end resumes audio the host has refused. `AudioSessionTests`, `AudioNavigatorStartTests` and `AudioNavigatorAudioSessionTests` fail when one is lost, except a direct `setActive(true)` at an interruption's end, which no test sees.
 
 If upstream introduces a `VisibleAnchorObservingNavigator`-equivalent API, this fork's protocol can be deleted and the class conformance can switch to upstream's. The host app's `Coordinator` already speaks via `(@MainActor @Sendable (String, String) -> Void)?` closures so the wire shape is upstream-agnostic.
