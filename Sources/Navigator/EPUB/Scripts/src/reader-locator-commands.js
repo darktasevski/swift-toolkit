@@ -1604,8 +1604,8 @@ function countingLateFrames(frameStatus, deadlineAt, toleratesLateFrames) {
 // viewport before any viewport-relative work runs. Returns "usable",
 // "notReady" (still 0-sized after `VIEWPORT_READY_FRAMES` frames), "timeout"
 // (a frame never arrived), or "stale". `toleratesLateFrames` counts a late
-// frame as a frame, for a command whose miss fails its document or lands it
-// elsewhere: a late frame does not end a current command's wait, only the
+// frame as a frame, for a command that should spend its whole deadline trying
+// to land: a late frame does not end a current command's wait, only the
 // deadline or the frame cap does; a command superseded meanwhile ends it as
 // "stale" (see `nextFrame`).
 async function awaitUsableViewport(
