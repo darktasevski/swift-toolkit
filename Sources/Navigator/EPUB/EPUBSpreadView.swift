@@ -107,11 +107,10 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     let readiness = EPUBSpreadReadiness()
     private var spreadLoadTask: Task<Void, Never>?
 
-    /// Latest runtime CSS settings, replayed newest-wins if a rapid sequence
-    /// (e.g. a font-size slider drag) arrives while one apply is in flight.
-    /// `nil` is the never-applied initial value.
-    private let pendingCSSMutation = EPUBLatestMutation<String?>(initialValue: nil)
+    private var pendingCSSSettings: String?
     private var cssMutationTask: Task<Void, Never>?
+    private var cssWriterLease: EPUBSpreadReadiness.WriterLease?
+    private var isCSSRenderingActive: Bool
 
     private struct MainFrameNavigationRecord {
         let navigation: WKNavigation
@@ -149,6 +148,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         self.spread = spread
         self.animatedLoad = animatedLoad
         self.stabilityBudget = stabilityBudget
+        isCSSRenderingActive = UIApplication.shared.applicationState == .active
 
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
@@ -206,6 +206,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         registerJSMessages()
 
         NotificationCenter.default.addObserver(self, selector: #selector(voiceOverStatusDidChange), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(suspendCSSRendering), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(resumeCSSRendering), name: UIApplication.didBecomeActiveNotification, object: nil)
 
         updateActivityIndicator()
         loadSpread()
@@ -223,7 +225,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
         spreadLoadTask?.cancel()
         spreadLoadTask = nil
-        cssMutationTask?.cancel()
+        discardCSSMutation()
         cssMutationTask = nil
         readiness.invalidate()
 
@@ -355,6 +357,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         publicationMenu.dismiss()
         spreadLoadTask?.cancel()
         spreadLoadTask = nil
+        discardCSSMutation()
         let generation = readiness.beginLoading()
         locatorCommandBridge.beginDocument()
         mainFrameLoadDidBegin(generation)
@@ -789,59 +792,63 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     /// replaced document (a reload, invalidation, or failure supersedes it)
     /// drops out.
     func applyCSSSettings(_ script: String) {
-        pendingCSSMutation.update(script)
+        pendingCSSSettings = script
+        scheduleCSSMutation()
+    }
+
+    @objc private func suspendCSSRendering() {
+        isCSSRenderingActive = false
+        cssMutationTask?.cancel()
+    }
+
+    @objc private func resumeCSSRendering() {
+        isCSSRenderingActive = true
+        scheduleCSSMutation()
+    }
+
+    private func scheduleCSSMutation() {
+        guard isCSSRenderingActive, pendingCSSSettings != nil else { return }
         let predecessor = cssMutationTask
         predecessor?.cancel()
         cssMutationTask = Task { @MainActor [weak self] in
             await predecessor?.value
-            guard let self else { return }
-
-            if !self.readiness.isCommandReady {
-                guard case .ready = await self.readiness.waitForCommandReadiness(
-                    for: self.readiness.generation
-                ) else {
-                    return
-                }
-            }
-            guard
-                !Task.isCancelled,
-                let writerLease = self.readiness.acquirePositionWriter()
-            else {
-                return
-            }
-            let deadline = self.resolveInitializationStabilityDeadline(for: .ownCap)
-
-            let succeeded = await self.pendingCSSMutation.applyLatest { latest in
-                guard let latest else { return true }
-                return await self.applyCSSScript(latest, until: deadline)
-            }
-            self.readiness.finishMutation(
-                writerLease,
-                outcome: Self.cssMutationOutcome(
-                    succeeded: succeeded,
-                    cancelled: Task.isCancelled
-                )
-            )
+            guard !Task.isCancelled else { return }
+            await self?.applyPendingCSSSettings()
         }
     }
 
-    /// Maps a CSS settings mutation's apply result to a readiness outcome. A
-    /// cancelled mutation is a supersession — a newer settings change or a
-    /// teardown replaced it — so it releases its lease cleanly and the document
-    /// stays command-ready; only a genuine, non-cancelled apply failure revokes
-    /// it. Success takes precedence over a late cancellation. Mirrors the
-    /// extract-and-pin shape of `readinessGateDisposition`.
-    static func cssMutationOutcome(
-        succeeded: Bool,
-        cancelled: Bool
-    ) -> EPUBSpreadReadiness.MutationOutcome {
-        if succeeded {
-            return .succeeded
-        } else if cancelled {
-            return .superseded
-        } else {
-            return .failed
+    private func applyPendingCSSSettings() async {
+        if cssWriterLease == nil {
+            guard
+                case .ready = await readiness.waitForCommandReadiness(for: readiness.generation),
+                !Task.isCancelled
+            else {
+                return
+            }
+            cssWriterLease = readiness.acquirePositionWriter()
         }
+        guard
+            let lease = cssWriterLease,
+            case .initializing(lease.generation, _) = readiness.state,
+            let script = pendingCSSSettings
+        else {
+            return
+        }
+
+        let deadline = resolveInitializationStabilityDeadline(for: .ownCap)
+        let succeeded = await applyCSSScript(script, until: deadline)
+        // The CSS may already have changed the DOM. Keep the lease until the
+        // newest snapshot settles, even if WebKit stops rendering in between.
+        guard !Task.isCancelled else { return }
+        pendingCSSSettings = nil
+        cssWriterLease = nil
+        readiness.finishMutation(lease, outcome: succeeded ? .succeeded : .failed)
+    }
+
+    private func discardCSSMutation() {
+        cssMutationTask?.cancel()
+        pendingCSSSettings = nil
+        cssWriterLease = nil
     }
 
     /// Applies the CSS settings script into the live document, returning whether
@@ -1191,6 +1198,7 @@ extension EPUBSpreadView: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        discardCSSMutation()
         readiness.invalidate()
         locatorCommandBridge.invalidateDocument()
         delegate?.spreadViewDidTerminate()
