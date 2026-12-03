@@ -288,13 +288,16 @@ final class EPUBLocationPublication {
         guard !isOperationPending else {
             return false
         }
+        let hasNavigatorWork = holds > 0 || (hasSettled && !isIdle)
         switch spreadWork() {
         case .blocked:
             return false
+        case .needsLoad:
+            return hasNavigatorWork
         case .working:
             return true
         case .idle:
-            return hasObligation || active != nil || holds > 0 || (hasSettled && !isIdle)
+            return hasObligation || active != nil || hasNavigatorWork
         }
     }
 

@@ -49,6 +49,12 @@ extension EPUBReflowableSpreadView {
 
     /// Read live at every decision: ready, commanded by nothing, and at rest.
     var observationEligibility: EPUBObservationEligibility {
+        switch readiness.state {
+        case .failed, .unavailable:
+            return .needsLoad
+        case .loading, .initializing, .ready:
+            break
+        }
         guard
             case let .ready(_, capability) = readiness.state,
             !hasActivePositionCommand
