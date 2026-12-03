@@ -112,18 +112,6 @@ final class EPUBSpreadReadiness {
         case failed
     }
 
-    private enum WriterContext {
-        case initialPlacement(EPUBSpreadFrameCapability)
-        case mutation(EPUBSpreadFrameCapability)
-
-        var frameCapability: EPUBSpreadFrameCapability {
-            switch self {
-            case let .initialPlacement(capability), let .mutation(capability):
-                return capability
-            }
-        }
-    }
-
     private enum WaitTarget {
         case documentAvailability
         case commandReadiness
@@ -146,7 +134,7 @@ final class EPUBSpreadReadiness {
     }
 
     private var activeWriterLeaseIDs: Set<UUID> = []
-    private var writerContext: WriterContext?
+    private var initializingFrameCapability: EPUBSpreadFrameCapability?
     /// The monotonic source every bounded wait below sleeps on. Injected so a test
     /// can drive a readiness deadline without waiting out the real budget.
     private let clock: EPUBMonotonicClock
@@ -172,7 +160,7 @@ final class EPUBSpreadReadiness {
         case let .ready(_, frameCapability):
             return frameCapability
         case .initializing:
-            return writerContext?.frameCapability
+            return initializingFrameCapability
         case .unavailable, .loading, .failed:
             return nil
         }
@@ -191,7 +179,7 @@ final class EPUBSpreadReadiness {
         let generation = nextGeneration()
         drainWaiters(with: .invalidated)
         activeWriterLeaseIDs.removeAll()
-        writerContext = nil
+        initializingFrameCapability = nil
         state = .loading(generation: generation)
         return generation
     }
@@ -208,7 +196,7 @@ final class EPUBSpreadReadiness {
 
         let lease = WriterLease(generation: generation, id: UUID())
         activeWriterLeaseIDs = [lease.id]
-        writerContext = .initialPlacement(frameCapability)
+        initializingFrameCapability = frameCapability
         state = .initializing(generation: generation, activeWriterLeases: 1)
         resumeEligibleWaiters()
         return lease
@@ -241,7 +229,7 @@ final class EPUBSpreadReadiness {
         drainWaiters(with: .invalidated)
         let lease = WriterLease(generation: generation, id: UUID())
         activeWriterLeaseIDs = [lease.id]
-        writerContext = .mutation(frameCapability)
+        initializingFrameCapability = frameCapability
         state = .initializing(generation: generation, activeWriterLeases: 1)
         return lease
     }
@@ -271,11 +259,11 @@ final class EPUBSpreadReadiness {
         }
 
         if activeWriterLeaseIDs.isEmpty {
-            guard let frameCapability = writerContext?.frameCapability else {
+            guard let frameCapability = initializingFrameCapability else {
                 invalidate()
                 return
             }
-            writerContext = nil
+            initializingFrameCapability = nil
             state = .ready(
                 generation: lease.generation,
                 frameCapability: frameCapability
@@ -310,8 +298,10 @@ final class EPUBSpreadReadiness {
         }
     }
 
-    /// A position miss can release its writer when the document has already
-    /// proved its initial placement. The next observation must measure anew.
+    /// Finishes a runtime write against the retained frame capability.
+    /// Supersession and a position miss leave the document current, so they
+    /// release; only a write failure fails it. A writer joined to an
+    /// initialization cannot publish `.ready` while the root lease is held.
     func finishMutation(
         _ lease: WriterLease,
         outcome: MutationOutcome
@@ -323,10 +313,10 @@ final class EPUBSpreadReadiness {
             return
         }
 
-        switch (outcome, writerContext) {
-        case (.succeeded, _), (.superseded, _), (.positionMiss, .mutation?):
+        switch outcome {
+        case .succeeded, .superseded, .positionMiss:
             release(lease)
-        case (.failed, _), (.positionMiss, _):
+        case .failed:
             fail(ifCurrent: lease.generation)
         }
     }
@@ -340,7 +330,7 @@ final class EPUBSpreadReadiness {
             return false
         }
         activeWriterLeaseIDs.removeAll()
-        writerContext = nil
+        initializingFrameCapability = nil
         state = .failed(generation: generation)
         drainWaiters(with: .failed(generation: generation))
         return true
@@ -351,7 +341,7 @@ final class EPUBSpreadReadiness {
         let generation = nextGeneration()
         drainWaiters(with: .invalidated)
         activeWriterLeaseIDs.removeAll()
-        writerContext = nil
+        initializingFrameCapability = nil
         state = .unavailable(generation: generation)
     }
 
