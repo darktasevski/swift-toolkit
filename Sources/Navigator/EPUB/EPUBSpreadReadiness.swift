@@ -495,7 +495,7 @@ final class EPUBSpreadReadiness {
         }
 
         let waiterID = UUID()
-        let outcome = await withTaskCancellationHandler {
+        let outcome: WaitOutcome = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if Task.isCancelled {
                     continuation.resume(returning: .cancelled)
