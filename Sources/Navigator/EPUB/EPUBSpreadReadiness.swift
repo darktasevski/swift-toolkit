@@ -118,6 +118,7 @@ final class EPUBSpreadReadiness {
     }
 
     private struct Waiter {
+        let id: UUID
         let generation: Generation
         let target: WaitTarget
         let continuation: CheckedContinuation<WaitOutcome, Never>
@@ -138,7 +139,12 @@ final class EPUBSpreadReadiness {
     /// The monotonic source every bounded wait below sleeps on. Injected so a test
     /// can drive a readiness deadline without waiting out the real budget.
     private let clock: EPUBMonotonicClock
-    private var waiters: [UUID: Waiter] = [:]
+    /// In registration order, so scripts held by one generation reach the page
+    /// in the order they were issued.
+    private var waiters: [Waiter] = []
+    /// Command waiters resumed `.ready` whose tasks have not run yet. A caller
+    /// finding the spread ready queues behind them instead of overtaking.
+    private var admittedCommandWaitersInFlight = 0
 
     init(clock: EPUBMonotonicClock = .continuous) {
         self.clock = clock
@@ -484,23 +490,24 @@ final class EPUBSpreadReadiness {
         if Task.isCancelled {
             return .cancelled
         }
-        if let outcome = immediateOutcome(for: target, generation: generation) {
+        if let outcome = admissibleOutcome(for: target, generation: generation) {
             return outcome
         }
 
         let waiterID = UUID()
-        return await withTaskCancellationHandler {
+        let outcome = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if Task.isCancelled {
                     continuation.resume(returning: .cancelled)
-                } else if let outcome = immediateOutcome(for: target, generation: generation) {
-                    continuation.resume(returning: outcome)
+                } else if let outcome = admissibleOutcome(for: target, generation: generation) {
+                    resume(continuation, with: outcome)
                 } else {
-                    waiters[waiterID] = Waiter(
+                    waiters.append(Waiter(
+                        id: waiterID,
                         generation: generation,
                         target: target,
                         continuation: continuation
-                    )
+                    ))
                 }
             }
         } onCancel: {
@@ -508,6 +515,35 @@ final class EPUBSpreadReadiness {
                 self?.cancelWaiter(waiterID)
             }
         }
+        if case .ready = outcome {
+            admittedCommandWaitersInFlight -= 1
+            if admittedCommandWaitersInFlight == 0 {
+                resumeEligibleWaiters()
+            }
+        }
+        return outcome
+    }
+
+    private func admissibleOutcome(
+        for target: WaitTarget,
+        generation: Generation
+    ) -> WaitOutcome? {
+        let outcome = immediateOutcome(for: target, generation: generation)
+        if case .ready = outcome, admittedCommandWaitersInFlight > 0 {
+            return nil
+        }
+        return outcome
+    }
+
+    /// Every `.ready` handed to a suspended waiter is counted until its task runs.
+    private func resume(
+        _ continuation: CheckedContinuation<WaitOutcome, Never>,
+        with outcome: WaitOutcome
+    ) {
+        if case .ready = outcome {
+            admittedCommandWaitersInFlight += 1
+        }
+        continuation.resume(returning: outcome)
     }
 
     private func immediateOutcome(
@@ -537,27 +573,30 @@ final class EPUBSpreadReadiness {
     }
 
     private func cancelWaiter(_ id: UUID) {
-        guard let waiter = waiters.removeValue(forKey: id) else {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else {
             return
         }
-        waiter.continuation.resume(returning: .cancelled)
+        waiters.remove(at: index).continuation.resume(returning: .cancelled)
     }
 
     private func resumeEligibleWaiters() {
-        let resumptions = waiters.compactMap { id, waiter -> (UUID, WaitOutcome)? in
-            immediateOutcome(for: waiter.target, generation: waiter.generation)
-                .map { (id, $0) }
-        }
-        for (id, outcome) in resumptions {
-            guard let waiter = waiters.removeValue(forKey: id) else {
-                continue
+        var remaining: [Waiter] = []
+        var resumptions: [(Waiter, WaitOutcome)] = []
+        for waiter in waiters {
+            if let outcome = immediateOutcome(for: waiter.target, generation: waiter.generation) {
+                resumptions.append((waiter, outcome))
+            } else {
+                remaining.append(waiter)
             }
-            waiter.continuation.resume(returning: outcome)
+        }
+        waiters = remaining
+        for (waiter, outcome) in resumptions {
+            resume(waiter.continuation, with: outcome)
         }
     }
 
     private func drainWaiters(with outcome: WaitOutcome) {
-        let waiters = waiters.values
+        let waiters = waiters
         self.waiters.removeAll()
         for waiter in waiters {
             waiter.continuation.resume(returning: outcome)
