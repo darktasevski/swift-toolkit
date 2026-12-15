@@ -261,6 +261,7 @@ final class OPFParser: Loggable {
             // EPUBs as Divina
             if
                 let fallbackId = item.fallbackId,
+                // A fallback the spine also places stays at its own position: no swap, no alternate.
                 !readingOrderIds.contains(fallbackId),
                 let fallbackIndex = items.firstIndex(where: { $0.id == fallbackId })
             {

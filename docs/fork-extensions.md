@@ -414,19 +414,19 @@ The script tests have no layout, so the three calls are tested in a hosted web v
 
 | Path | Purpose | Upstream-PR-ready? |
 | --- | --- | --- |
-| `Sources/Streamer/Parser/EPUB/OPFParser+SpineFallback.swift` | `isInReadingOrder(_:)`, the linear-itemref predicate, and `readingOrderIds(in:)`, the ids of the items the spine puts in the reading order. | Yes — the bug is upstream's (readium/swift-toolkit#695). |
+| `Sources/Streamer/Parser/EPUB/OPFParser+SpineFallback.swift` | `isInReadingOrder(_:)`, the linear-itemref predicate, and `readingOrderIds(in:)`, the idrefs of the linear itemrefs, which name the items the spine puts in the reading order. | Yes — the drop is upstream's, from the fallback handling readium/swift-toolkit#695 added. |
 
 ### Modified upstream files
 
 | Path | Change | Upstream-PR-ready? |
 | --- | --- | --- |
-| `Sources/Streamer/Parser/EPUB/OPFParser.swift` | `splitResourcesAndReadingOrderLinks` computes `readingOrderIds` before the walk, its guard calls `isInReadingOrder(_:)` instead of comparing `linear` inline, and the fallback lookup skips an id in `readingOrderIds`. | Yes. |
+| `Sources/Streamer/Parser/EPUB/OPFParser.swift` | `splitResourcesAndReadingOrderLinks` computes `readingOrderIds` before the walk, its guard calls `isInReadingOrder(_:)` instead of comparing `linear` inline, and the fallback lookup skips an id in `readingOrderIds`, with a one-line comment saying so beside the condition. The condition has to sit inside the private walk, so it has no additive form. | Yes. |
 
 ### Tests
 
 | Path | Coverage |
 | --- | --- |
-| `Tests/StreamerTests/Parser/EPUB/OPFParserTests.swift`, `Fixtures/OPF/fallback-in-spine.opf`, `Fixtures/OPF/fallback-image-in-spine-own-entry.opf` | An item that is an earlier item's fallback keeps its own spine position, and the earlier item gets no alternate. An HTML item whose bitmap fallback is its own spine item is not swapped, and the book is not inferred as Divina. |
+| `Tests/StreamerTests/Parser/EPUB/OPFParserSpineFallbackTests.swift`, `Fixtures/OPF/fallback-also-in-spine.opf`, `Fixtures/OPF/fallback-bitmap-also-in-spine.opf`, `Fixtures/OPF/fallback-non-linear-in-spine.opf` | 3 tests, in their own fork file so that a merge of upstream's `OPFParserTests.swift`, which 4.0 rewrites as Swift Testing, cannot drop them. An item that is an earlier item's fallback keeps its own spine position, and the earlier item gets no alternate. An HTML item whose bitmap fallback is its own spine item is not swapped, and the book is not inferred as Divina. A fallback whose only itemref is non-linear is still the earlier item's alternate. |
 
 ## Upstream-rebase guidance
 
@@ -447,6 +447,6 @@ The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it ta
 
 12. A 4.0 merge takes upstream's isolation in `PublicationSpeechSynthesizer.swift`, `TTSEngine.swift` and `AVTTSEngine.swift`, and keeps the fork's superseded-task guards and `replaceTask(_:)`, the synchronous cursor move in `skip(_:)`, the word-range guard in `play(_:)`, and `AVTTSEngine`'s early return and `finish()` calls. `PublicationSpeechSynthesizerStateTests` fails when one of those synthesizer fixes is lost. Keep `AVTTSEngine.speechRange(_:in:)`'s direct UTF-16 range conversion, covered by `AVTTSEngineSpeechRangeTests`. Also keep the locator threading from `start(from:)` into the initial forward `loadNextUtterances` and its text-matched start index, covered by `PublicationSpeechSynthesizerRestartTests`. The main-actor synthesizer relies on content iterator `next()` running off the main actor, which Swift 5 rules give the fork's class iterators and upstream's `actor` iterators give 4.0. Adopting `NonisolatedNonsendingByDefault` with class iterators would move PDF text extraction onto the main actor. Keep the synthesizer's `isolated deinit`, covered by `PublicationSpeechSynthesizerAudioSessionTests`.
 13. A merge that brings #808's audio-session half keeps what § Audio playback starts meet a gate needs from `AudioSession.swift` and `AudioNavigator.swift`: the session activates only from a start the gate admitted and before the engine plays, an interruption ending only calls the user's `play()`, one interruption observer, and an end that completes before it returns. Upstream's `setActive(true)` at an interruption's end resumes audio the host has refused. `AudioSessionTests`, `AudioNavigatorStartTests` and `AudioNavigatorAudioSessionTests` fail when one is lost, except a direct `setActive(true)` at an interruption's end, which no test sees.
-14. A 4.0 merge rewrites `OPFParser.splitResourcesAndReadingOrderLinks`' fallback block (no bitmap swap). Keep the `!readingOrderIds.contains(fallbackId)` condition on its fallback lookup and the `readingOrderIds` computed before the walk: upstream still consumes a fallback that is also a spine item. `OPFParserTests.testParseFallbackThatIsAlsoInSpineKeepsItsOwnPosition` and `testParseImageFallbackThatIsAlsoInSpineIsNotSwappedIn` fail when it is lost.
+14. A 4.0 merge rewrites `OPFParser.splitResourcesAndReadingOrderLinks`' fallback block (no bitmap swap). Keep the `!readingOrderIds.contains(fallbackId)` condition on its fallback lookup and the `readingOrderIds` computed before the walk: upstream still consumes a fallback that is also a spine item. `OPFParserSpineFallbackTests.aFallbackTheSpineAlsoPlacesKeepsItsOwnPosition()` and `aBitmapFallbackTheSpineAlsoPlacesIsNotSwappedIn()` fail when it is lost.
 
 If upstream introduces a `VisibleAnchorObservingNavigator`-equivalent API, this fork's protocol can be deleted and the class conformance can switch to upstream's. The host app's `Coordinator` already speaks via `(@MainActor @Sendable (String, String) -> Void)?` closures so the wire shape is upstream-agnostic.
