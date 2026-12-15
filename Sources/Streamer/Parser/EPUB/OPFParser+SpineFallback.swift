@@ -13,7 +13,8 @@ extension OPFParser {
         itemref.attr("linear")?.lowercased() != "no"
     }
 
-    /// The ids of the manifest items that the spine puts in the reading order.
+    /// The `idref`s of the spine's linear `itemref`s, which name the items the spine puts in the
+    /// reading order.
     ///
     /// Such an item keeps its own spine position, so it is never consumed as
     /// another item's fallback, whatever the order of their `itemref`s.
