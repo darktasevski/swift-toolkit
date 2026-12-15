@@ -242,13 +242,14 @@ final class OPFParser: Loggable {
         var readingOrder: [Link] = []
 
         let spineItems = document.xpath("/opf:package/opf:spine/opf:itemref")
+        let readingOrderIds = Self.readingOrderIds(in: spineItems)
         for spineItem in spineItems {
             // Find the item that `idref` is referencing.
             guard
                 let idref = spineItem.attr("idref"),
                 let index = items.firstIndex(where: { $0.id == idref }),
                 // Only linear items are added to the readingOrder.
-                spineItem.attr("linear")?.lowercased() != "no"
+                Self.isInReadingOrder(spineItem)
             else {
                 continue
             }
@@ -260,6 +261,7 @@ final class OPFParser: Loggable {
             // EPUBs as Divina
             if
                 let fallbackId = item.fallbackId,
+                !readingOrderIds.contains(fallbackId),
                 let fallbackIndex = items.firstIndex(where: { $0.id == fallbackId })
             {
                 let fallbackItem = items.remove(at: fallbackIndex)

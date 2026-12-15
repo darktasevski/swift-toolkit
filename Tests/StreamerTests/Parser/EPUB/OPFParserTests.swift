@@ -193,6 +193,32 @@ class OPFParserTests: XCTestCase {
         XCTAssertTrue(sut.resources.isEmpty)
     }
 
+    /// An item the spine references keeps its own place in the reading order
+    /// when an earlier spine item also names it as its fallback.
+    func testParseFallbackThatIsAlsoInSpineKeepsItsOwnPosition() throws {
+        let sut = try parseManifest("fallback-in-spine", at: "EPUB/content.opf").manifest
+
+        XCTAssertEqual(sut.readingOrder, [
+            Link(href: "EPUB/chapter1.xhtml", mediaType: .xhtml),
+            Link(href: "EPUB/chapter2.xhtml", mediaType: .xhtml),
+            Link(href: "EPUB/chapter3.xhtml", mediaType: .xhtml),
+        ])
+        XCTAssertTrue(sut.resources.isEmpty)
+    }
+
+    /// A bitmap fallback that the spine also references is not swapped into
+    /// the HTML item's place: both keep their own spine positions.
+    func testParseImageFallbackThatIsAlsoInSpineIsNotSwappedIn() throws {
+        let sut = try parseManifest("fallback-image-in-spine-own-entry", at: "EPUB/content.opf").manifest
+
+        XCTAssertEqual(sut.readingOrder, [
+            Link(href: "EPUB/page1.xhtml", mediaType: .xhtml),
+            Link(href: "EPUB/page2.jpg", mediaType: .jpeg),
+        ])
+        XCTAssertTrue(sut.resources.isEmpty)
+        XCTAssertFalse(sut.metadata.conformsTo.contains(.divina))
+    }
+
     // MARK: - Divina Inference
 
     /// When all spine items are bitmaps, the metadata should have:
