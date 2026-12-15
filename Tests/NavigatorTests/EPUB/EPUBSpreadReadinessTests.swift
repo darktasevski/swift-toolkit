@@ -965,4 +965,65 @@ final class EPUBSpreadReadinessTests: XCTestCase {
         readiness.finishInitialization(initialization, outcome: .succeeded)
         return readiness
     }
+
+    // MARK: - Command admission order
+
+    /// Scripts held by one render generation reach the page in the order they were issued.
+    func testCommandWaitersResumeInRegistrationOrder() async throws {
+        let readiness = EPUBSpreadReadiness()
+        let generation = readiness.beginLoading()
+        let capability = EPUBSpreadFrameCapability(id: UUID())
+        let initialization = try XCTUnwrap(
+            readiness.beginInitialization(for: generation, frameCapability: capability)
+        )
+        let admissions = AdmissionRecorder()
+        var waiters: [Task<Void, Never>] = []
+        for index in 0 ..< 8 {
+            waiters.append(Task { @MainActor in
+                _ = await readiness.waitForCommandReadiness(for: generation)
+                admissions.record("waiter \(index)")
+            })
+            await Task.yield()
+        }
+
+        readiness.finishInitialization(initialization, outcome: .succeeded)
+        for waiter in waiters {
+            await waiter.value
+        }
+
+        XCTAssertEqual(admissions.events, (0 ..< 8).map { "waiter \($0)" })
+    }
+
+    /// A caller arriving once readiness publishes runs after the waiters it released.
+    func testReadyCallerRunsAfterTheWaitersReadinessReleased() async throws {
+        let readiness = EPUBSpreadReadiness()
+        let generation = readiness.beginLoading()
+        let capability = EPUBSpreadFrameCapability(id: UUID())
+        let initialization = try XCTUnwrap(
+            readiness.beginInitialization(for: generation, frameCapability: capability)
+        )
+        let admissions = AdmissionRecorder()
+        let waiter = Task { @MainActor in
+            _ = await readiness.waitForCommandReadiness(for: generation)
+            admissions.record("released waiter")
+        }
+        await Task.yield()
+
+        readiness.finishInitialization(initialization, outcome: .succeeded)
+        let outcome = await readiness.waitForCommandReadiness(for: generation)
+        admissions.record("ready caller")
+        await waiter.value
+
+        XCTAssertEqual(outcome, .ready(generation: generation, frameCapability: capability))
+        XCTAssertEqual(admissions.events, ["released waiter", "ready caller"])
+    }
+}
+
+@MainActor
+private final class AdmissionRecorder {
+    private(set) var events: [String] = []
+
+    func record(_ event: String) {
+        events.append(event)
+    }
 }
