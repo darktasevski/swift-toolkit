@@ -406,6 +406,28 @@ The script tests have no layout, so the three calls are tested in a hosted web v
 | `Tests/NavigatorTests/Toolkit/PaginationViewCurrentPageTests.swift` (also listed above) | A missing current or middle page keeps the rest of the queue in priority order. The primary attempt notifies before neighbours for every outcome, and a superseded one never does. Scheduling reentry starts no second loader and awaits its cancelled predecessor, as does a reload after detach. A failed, cancelled or superseded move keeps its source's position, viewport and neighbours. A committed move keeps its target across cancellation and resize and preloads its former source at the entry edge. |
 | `Tests/NavigatorTests/EPUB/EPUBSettledLocationReportingTests.swift` (also listed above) | A typed locator cannot write to the source during an ordinary jump. A cancelled queued or started fixed-layout move keeps, or settles, the visible source and the location it reports. |
 
+## A spine item keeps its place when an earlier item names it as its fallback (Reader app #4395)
+
+`OPFParser.splitResourcesAndReadingOrderLinks` walks the spine over a working copy of the manifest and removes each placed item and its `fallback` item. When an item was an earlier spine item's fallback and also its own linear `itemref`, that itemref no longer found it and was skipped: the chapter left the reading order with no trace, and for an HTML item with a bitmap fallback the bitmap took the HTML item's place, so the book could be inferred as Divina. Whether it happened depended on spine order. Fallback use is now decided from the ids the spine puts in the reading order, not from what the walk has consumed: such an item is never consumed as a fallback, so it keeps its own position and the earlier item gets no swap and no alternate. Fallbacks the spine does not reference keep upstream's handling. Upstream `develop` (4.0) no longer swaps but still consumes the fallback the same way.
+
+### New files
+
+| Path | Purpose | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Streamer/Parser/EPUB/OPFParser+SpineFallback.swift` | `isInReadingOrder(_:)`, the linear-itemref predicate, and `readingOrderIds(in:)`, the ids of the items the spine puts in the reading order. | Yes — the bug is upstream's (readium/swift-toolkit#695). |
+
+### Modified upstream files
+
+| Path | Change | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Streamer/Parser/EPUB/OPFParser.swift` | `splitResourcesAndReadingOrderLinks` computes `readingOrderIds` before the walk, its guard calls `isInReadingOrder(_:)` instead of comparing `linear` inline, and the fallback lookup skips an id in `readingOrderIds`. | Yes. |
+
+### Tests
+
+| Path | Coverage |
+| --- | --- |
+| `Tests/StreamerTests/Parser/EPUB/OPFParserTests.swift`, `Fixtures/OPF/fallback-in-spine.opf`, `Fixtures/OPF/fallback-image-in-spine-own-entry.opf` | An item that is an earlier item's fallback keeps its own spine position, and the earlier item gets no alternate. An HTML item whose bitmap fallback is its own spine item is not swapped, and the book is not inferred as Divina. |
+
 ## Upstream-rebase guidance
 
 The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it takes 3.x releases and hotfixes as they ship, and adopting Readium 4.0 is its own piece of work at 4.0.0. When merging an upstream release tag into `fork-extensions`:
@@ -425,5 +447,6 @@ The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it ta
 
 12. A 4.0 merge takes upstream's isolation in `PublicationSpeechSynthesizer.swift`, `TTSEngine.swift` and `AVTTSEngine.swift`, and keeps the fork's superseded-task guards and `replaceTask(_:)`, the synchronous cursor move in `skip(_:)`, the word-range guard in `play(_:)`, and `AVTTSEngine`'s early return and `finish()` calls. `PublicationSpeechSynthesizerStateTests` fails when one of those synthesizer fixes is lost. Keep `AVTTSEngine.speechRange(_:in:)`'s direct UTF-16 range conversion, covered by `AVTTSEngineSpeechRangeTests`. Also keep the locator threading from `start(from:)` into the initial forward `loadNextUtterances` and its text-matched start index, covered by `PublicationSpeechSynthesizerRestartTests`. The main-actor synthesizer relies on content iterator `next()` running off the main actor, which Swift 5 rules give the fork's class iterators and upstream's `actor` iterators give 4.0. Adopting `NonisolatedNonsendingByDefault` with class iterators would move PDF text extraction onto the main actor. Keep the synthesizer's `isolated deinit`, covered by `PublicationSpeechSynthesizerAudioSessionTests`.
 13. A merge that brings #808's audio-session half keeps what § Audio playback starts meet a gate needs from `AudioSession.swift` and `AudioNavigator.swift`: the session activates only from a start the gate admitted and before the engine plays, an interruption ending only calls the user's `play()`, one interruption observer, and an end that completes before it returns. Upstream's `setActive(true)` at an interruption's end resumes audio the host has refused. `AudioSessionTests`, `AudioNavigatorStartTests` and `AudioNavigatorAudioSessionTests` fail when one is lost, except a direct `setActive(true)` at an interruption's end, which no test sees.
+14. A 4.0 merge rewrites `OPFParser.splitResourcesAndReadingOrderLinks`' fallback block (no bitmap swap). Keep the `!readingOrderIds.contains(fallbackId)` condition on its fallback lookup and the `readingOrderIds` computed before the walk: upstream still consumes a fallback that is also a spine item. `OPFParserTests.testParseFallbackThatIsAlsoInSpineKeepsItsOwnPosition` and `testParseImageFallbackThatIsAlsoInSpineIsNotSwappedIn` fail when it is lost.
 
 If upstream introduces a `VisibleAnchorObservingNavigator`-equivalent API, this fork's protocol can be deleted and the class conformance can switch to upstream's. The host app's `Coordinator` already speaks via `(@MainActor @Sendable (String, String) -> Void)?` closures so the wire shape is upstream-agnostic.
