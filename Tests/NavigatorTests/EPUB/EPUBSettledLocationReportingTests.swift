@@ -2996,6 +2996,186 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     private nonisolated static let longChapterHREF = RelativeURL(path: "long.html")!
     private nonisolated static let nextChapterHREF = RelativeURL(path: "next.html")!
 
+    func test_fixedReplacementDiscardsTheUnpublishedPassage() async throws {
+        let contents = heldTableOfContents()
+        let reader = try await openReader(layout: .fixed, minimumScreens: 0, tableOfContents: contents)
+        try await reader.waitFor("opening calculation") { contents.wasAsked }
+        let moved = await reader.navigator.goForward(options: NavigatorGoOptions(animated: false))
+        XCTAssertTrue(moved)
+        _ = try await measuredSpread(showing: Self.nextChapterHREF, in: reader)
+        XCTAssertTrue(reader.passage == nil)
+        contents.release()
+        try await reader.waitFor("replacement") { !reader.spy.locations.isEmpty }
+        try await reader.waitForReportsToSettle(quietFor: .seconds(Self.quietWindow))
+        XCTAssertTrue(reader.spy.locations.count == 1 && reader.spy.locations.last?.href.isEquivalentTo(Self.nextChapterHREF.anyURL) == true)
+        XCTAssertTrue(reader.spy.quotes == [EPUBPositionQuote("Next chapter.")])
+    }
+
+    func test_imageOnlyFixedPagePublishesNoPassage() async throws {
+        let reader = try await openReader(at: Self.nextChapterHREF, layout: .fixed, minimumScreens: 0, imageOnly: true)
+        XCTAssertTrue(reader.spy.locations.last?.href.isEquivalentTo(Self.nextChapterHREF.anyURL) == true)
+        XCTAssertTrue(reader.passage == nil)
+    }
+
+    func test_scrollingCaptureStartsAtTheClippedLine() async throws {
+        let reader = try await openReader(minimumScreens: 1, preferences: EPUBPreferences(scroll: true))
+        let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        let number = try await spread.webView.callAsyncJavaScript("""
+        const node=document.querySelectorAll('p')[8].firstChild;
+        const r=document.createRange(); r.setStart(node,30); r.setEnd(node,31);
+        const line=r.getBoundingClientRect();
+        return Math.round(scrollY + line.top + line.height*0.4);
+        """, arguments: [:], in: nil, contentWorld: .page)
+        let target = try XCTUnwrap(number as? Double)
+        _ = try await reportedProgressionAfterScrolling(spread, toY: target, in: reader)
+        try await assertLeadingCaret(reader)
+    }
+
+    func test_movementWhileTheMeasuredPassageIsOutstanding() async throws {
+        let reader = try await openReader()
+        let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        let observation = try XCTUnwrap(spread.builtLocationObservation)
+        let initial = try XCTUnwrap(reader.passage)
+        XCTAssertTrue(initial.text.hasPrefix("Synthetic paragraph 1."))
+        let count = reader.spy.locations.count
+        let measure = EPUBLocatorCommandBridge.callAsyncJavaScript
+        let gate = HopGate()
+        let before = try await reader.requireGeometry()
+        let distance = spread.scrollView.bounds.width
+        let heldPage = distance / CGFloat(before.scrollWidth)
+        spread.locatorCommandBridge.invokeLocationScript = { view, script, args, frame, completion in
+            measure(view, script, args, frame) { result in
+                if case let .success(raw) = result, let payload = raw as? [String: Any],
+                   let first = payload["first"] as? Double, abs(first - heldPage) < 0.000001
+                {
+                    Task { @MainActor in
+                        await gate.wait()
+                        completion(result)
+                    }
+                } else {
+                    completion(result)
+                }
+            }
+        }
+        defer { gate.release() }
+        spread.scrollView.contentOffset = CGPoint(x: distance, y: 0)
+        observation.request()
+        try await reader.waitFor("intermediate page measured and held") { gate.isWaiting }
+        XCTAssertTrue(reader.passage == initial)
+        spread.scrollView.contentOffset = CGPoint(x: distance * 2, y: 0)
+        gate.release()
+        _ = try await reader.waitForOffset(differentFrom: before)
+        try await reader.waitFor("new report") { reader.spy.locations.count > count }
+        try await reader.waitForReportsToSettle(quietFor: .seconds(Self.quietWindow))
+        let settled = try await reader.requireGeometry()
+        let saved = try XCTUnwrap(reader.spy.locations.last?.locations.progression)
+        XCTAssertEqual(saved, 2 * heldPage, accuracy: 0.000001)
+        XCTAssertEqual(saved, settled.firstProgression, accuracy: 0.000001)
+        XCTAssertEqual(reader.spy.locations.count, count + 1)
+        let latest = try XCTUnwrap(reader.passage)
+        XCTAssertTrue(initial != latest)
+        try await assertLeadingCaret(reader)
+    }
+
+    func test_replacedObservationCannotSupplyAnOpeningPassage() async throws {
+        let contents = HeldTableOfContents()
+        let reader = try await openReader(tableOfContents: contents)
+        defer { contents.release() }
+        let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        try await reader.waitFor("opening sample") {
+            contents.wasAsked && spread.builtLocationObservation?.currentObservation != nil
+        }
+        let before = try await reader.requireGeometry()
+        spread.scrollView.contentOffset = CGPoint(x: spread.scrollView.bounds.width, y: 0)
+        _ = try await reader.waitForOffset(differentFrom: before)
+        try await reader.waitFor("replacement measurement") {
+            (spread.builtLocationObservation?.currentObservation?.sample.range.lowerBound ?? 0) > 0
+        }
+        XCTAssertTrue(reader.passage == nil)
+        try await assertOnlyTheNewGeometryIsReported(by: reader, once: contents)
+        try await assertLeadingCaret(reader)
+    }
+
+    private func assertLeadingCaret(_ reader: Reader) async throws {
+        let spread = try XCTUnwrap(reader.currentSpread)
+        let value = try XCTUnwrap(reader.passage)
+        XCTAssertTrue(value.text.utf16.count <= 128 && !value.text.isEmpty)
+        XCTAssertTrue(reader.spy.quotes.last == value)
+        let ok = try await spread.webView.callAsyncJavaScript(
+            """
+            const words = [...document.querySelectorAll("p")];
+
+            const text = words.map(p => p.firstChild.data).join("");
+            let cursor = 0;
+            for (const p of words) {
+              const node = p.firstChild;
+              const range = document.createRange();
+              if ([...p.getClientRects()].some(r => r.right > 0 && r.left < innerWidth)) {
+                for (let i = 0; i < node.length; i++) {
+                  range.setStart(node, i);
+                  range.setEnd(node, i + 1);
+                  const r = range.getBoundingClientRect();
+                  if (r.width && r.left < innerWidth && r.right > 0 && r.bottom > 0 &&
+                      r.top < innerHeight && node.data[i] !== " ") {
+                    return quote === text.slice(cursor + i, cursor + i + 128).trim();
+                  }
+                }
+              }
+              cursor += node.length;
+            }
+            return false;
+            """,
+            arguments: ["quote": value.text], in: nil, contentWorld: EPUBLocatorCommandBridge.contentWorld
+        ) as? Bool
+        XCTAssertTrue(ok == true, "Leading visible character mismatch")
+    }
+
+    func test_repeatedMeasurementsReuseThePassageUntilTheTextChanges() async throws {
+        let reader = try await openReader()
+        let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        let observation = try XCTUnwrap(spread.builtLocationObservation)
+        let stamp = try XCTUnwrap(observation.currentObservation?.stamp)
+        let count = reader.spy.locations.count
+        let first = try XCTUnwrap(reader.passage)
+        var measured = 0
+        var extracted = 0
+        spread.locatorCommandBridge.invokeLocationScript = { view, script, args, frame, completion in
+            EPUBLocatorCommandBridge.callAsyncJavaScript(view, script, args, frame) { result in
+                if case let .success(raw) = result, let payload = raw as? [String: Any] {
+                    if payload["passage"] is String {
+                        extracted += 1
+                    }
+                    measured += 1
+                }
+                completion(result)
+            }
+        }
+        for _ in 0 ..< 3 {
+            let start = measured
+            observation.request()
+            try await reader.waitFor("repeated read") { measured > start }
+        }
+        XCTAssertEqual(extracted, 0)
+        XCTAssertEqual(reader.passage, first)
+        XCTAssertEqual(observation.currentObservation?.stamp, stamp)
+        let beforeClose = measured
+        _ = await reader.navigator.awaitPendingLocationCommit()
+        XCTAssertEqual(measured, beforeClose)
+
+        _ = try await spread.webView.callAsyncJavaScript(
+            "document.querySelector('p').firstChild.replaceData(0, 1, 'Z'); return true;",
+            arguments: [:], in: nil, contentWorld: .page
+        )
+        observation.request()
+        try await reader.waitFor("same-position passage refresh") {
+            reader.spy.refreshed.last?.text.hasPrefix("Zynthetic") == true
+        }
+        XCTAssertNotEqual(observation.currentObservation?.stamp, stamp)
+        XCTAssertEqual(reader.spy.locations.count, count)
+        XCTAssertEqual(reader.spy.refreshed.count, 1)
+        XCTAssertEqual(extracted, 1)
+    }
+
     private func openReader(
         at href: RelativeURL = longChapterHREF,
         progression: Double = 0,
@@ -3004,7 +3184,8 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         tableOfContents: HeldTableOfContents? = nil,
         positioned: Bool = false,
         preferences: EPUBPreferences = EPUBPreferences(),
-        holdingCommandWorldFrames: Bool = false
+        holdingCommandWorldFrames: Bool = false,
+        imageOnly: Bool = false
     ) async throws -> Reader {
         let initialLocation = Locator(
             href: href.anyURL,
@@ -3012,7 +3193,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
             locations: Locator.Locations(progression: progression)
         )
         let navigator = try EPUBNavigatorViewController(
-            publication: makePublication(layout: layout, tableOfContents: tableOfContents, positioned: positioned),
+            publication: makePublication(layout: layout, tableOfContents: tableOfContents, positioned: positioned, imageOnly: imageOnly),
             initialLocation: initialLocation,
             config: EPUBNavigatorViewController.Configuration(preferences: preferences)
         )
@@ -3157,13 +3338,16 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     private func makePublication(
         layout: ReadiumShared.Layout = .reflowable,
         tableOfContents: HeldTableOfContents? = nil,
-        positioned: Bool = false
+        positioned: Bool = false,
+        imageOnly: Bool = false
     ) -> Publication {
         let paragraphs = (1 ... 160)
             .map { "<p>Synthetic paragraph \($0). The quick brown fox jumps over the lazy dog, again and again, to fill the page.</p>" }
             .joined()
         let longChapter = "<!doctype html><html><head><title>Long</title></head><body>\(paragraphs)</body></html>"
-        let nextChapter = "<!doctype html><html><head><title>Next</title></head><body><p>Next chapter.</p></body></html>"
+        let nextChapter = imageOnly
+            ? "<!doctype html><html><body><svg width='100' height='100'><rect width='100' height='100'/></svg></body></html>"
+            : "<!doctype html><html><head><title>Next</title></head><body><p>Next chapter.</p></body></html>"
         let readingOrder = [
             Link(href: Self.longChapterHREF.string, mediaType: .html),
             Link(href: Self.nextChapterHREF.string, mediaType: .html),
@@ -3202,6 +3386,10 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
 private struct Reader {
     let window: UIWindow
     let navigator: EPUBNavigatorViewController
+    var passage: EPUBPositionQuote? {
+        navigator.currentLocation.flatMap { navigator.positionQuote(at: $0) }
+    }
+
     let spy: LocationReportSpy
 
     /// Liveness backstop for setup, not a performance bound.
@@ -4804,7 +4992,16 @@ private final class ExtraWriter {
 /// happens immediately before the action under test, so the opening report can
 /// never satisfy it.
 @MainActor
-private final class LocationReportSpy: EPUBNavigatorDelegate {
+private final class LocationReportSpy: EPUBNavigatorDelegate, EPUBPositionQuoteObserver {
+    private(set) var quotes: [EPUBPositionQuote?] = []
+    private(set) var refreshed: [EPUBPositionQuote] = []
+
+    func navigator(_ navigator: EPUBNavigatorViewController, refreshedQuoteAt location: Locator) {
+        if let quote = navigator.positionQuote(at: location) {
+            refreshed.append(quote)
+        }
+    }
+
     private(set) var locations: [Locator] = []
     private(set) var matchedLocation: Locator?
     private var pending: (predicate: (Locator) -> Bool, expectation: XCTestExpectation)?
@@ -4845,6 +5042,7 @@ private final class LocationReportSpy: EPUBNavigatorDelegate {
     }
 
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
+        quotes.append((navigator as? EPUBNavigatorViewController)?.positionQuote(at: locator))
         locations.append(locator)
         guard let pending, pending.predicate(locator) else {
             return

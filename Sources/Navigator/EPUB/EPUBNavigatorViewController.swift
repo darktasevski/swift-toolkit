@@ -419,6 +419,7 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     // first file's header for why the split is worth it.
     let readingOrder: [Link]
     public private(set) var currentLocation: Locator?
+    public private(set) var pendingPositionQuote: EPUBPositionQuote?
     private let loadPositionsByReadingOrder: () async -> ReadResult<[[Locator]]>
     /// Not `private`: read from EPUBNavigatorViewController+Selection.swift.
     private(set) var positionsByReadingOrder: [[Locator]] = []
@@ -446,7 +447,8 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         initialLocation: Locator?,
         readingOrder: [Link]? = nil,
         config: Configuration = .init(),
-        visibleAnchorTargets: [String: [String]] = [:]
+        visibleAnchorTargets: [String: [String]] = [:],
+        savedPositionQuote: EPUBPositionQuote? = nil
     ) throws {
         precondition(readingOrder.map { !$0.isEmpty } ?? true)
 
@@ -473,6 +475,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             // totalProgression when calculating the current locator.
             (readingOrder != nil) ? { .success([]) } : publication.positionsByReadingOrder
         )
+        if initialLocation != nil {
+            pendingPositionQuote = savedPositionQuote
+        }
     }
 
     /// Creates a new instance of `EPUBNavigatorViewController`.
@@ -632,7 +637,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             EPUBPageWorldLog.reportEvent(event.logToken)
         }
 
-        return state.transition(event)
+        guard state.transition(event) else { return false }
+        switch event {
+        case .move, .jump: pendingPositionQuote = nil
+        default: break
+        }
+        return true
     }
 
     /// Mapping between reading order hrefs and the table of contents title.
@@ -807,9 +817,16 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             }
         }()
 
+        let target: PageLocation
+        if let locator, locator == currentLocation, let pendingPositionQuote {
+            target = .savedPosition(locator, pendingPositionQuote)
+        } else {
+            pendingPositionQuote = nil
+            target = PageLocation(locator)
+        }
         paginationView.reloadAtIndex(
             initialIndex,
-            location: PageLocation(locator),
+            location: target,
             pageCount: spreads.count,
             readingProgression: viewModel.readingProgression
         )
@@ -896,6 +913,7 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         let key = live.key
         let readingOrderIndices = live.spreadView.spread.readingOrderIndices
         let progressions = live.input.progressions
+        let quote = live.input.quote
         let readingOrder = readingOrder
         let positionsByReadingOrder = positionsByReadingOrder
         let tableOfContentsTitles = tableOfContentsTitleByHrefTask
@@ -914,20 +932,30 @@ open class EPUBNavigatorViewController: InputObservableViewController,
                     tableOfContentsTitleByHref: tableOfContentsTitleByHref,
                     fallbackLocator: { await publication.locate($0) }
                 )
-                return EPUBPublicationOutput(locator: locator, viewport: viewport)
+                return EPUBPublicationOutput(locator: locator, viewport: viewport, quote: quote)
             }
         )
     }
 
+    private(set) var publishedQuote: EPUBPositionQuote?
+
     private func commitPublication(_ output: EPUBPublicationOutput) {
+        pendingPositionQuote = nil
+        let changedQuote = publishedQuote != output.quote
+        publishedQuote = output.quote
         currentLocation = output.locator
         viewport = output.viewport
 
         guard
             let delegate = delegate,
-            let location = currentLocation,
-            location != notifiedCurrentLocation
+            let location = currentLocation
         else {
+            return
+        }
+        if location == notifiedCurrentLocation {
+            if changedQuote {
+                (delegate as? EPUBPositionQuoteObserver)?.navigator(self, refreshedQuoteAt: location)
+            }
             return
         }
         notifiedCurrentLocation = location

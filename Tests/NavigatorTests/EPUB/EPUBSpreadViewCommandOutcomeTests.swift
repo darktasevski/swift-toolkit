@@ -1290,7 +1290,8 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertEqual(spreadView.publicationInput(), EPUBSpreadPublicationInput(
             capability: accepted.sample.capability,
             stamp: accepted.stamp,
-            progressions: [spreadView.spread.first.index: accepted.sample.range]
+            progressions: [spreadView.spread.first.index: accepted.sample.range],
+            quote: accepted.sample.quote
         ))
 
         observation.invalidate()

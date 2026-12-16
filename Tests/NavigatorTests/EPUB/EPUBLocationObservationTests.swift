@@ -114,6 +114,33 @@ final class EPUBLocationObservationTests: XCTestCase {
         XCTAssertEqual(fixture.accepted.map(\.sample.range), [0 ... 0.25, 0.25 ... 0.5])
     }
 
+    func test_aNewScrollCannotInheritThePreviousScrollsCalibrationRetry() {
+        let fixture = ObservationFixture()
+        let start = EPUBScrollOffset(x: 0, y: 0)
+        let middle = EPUBScrollOffset(x: 600, y: 0)
+        let end = EPUBScrollOffset(x: 1200, y: 0)
+        fixture.nativeOffset = start
+        fixture.observation.request()
+        fixture.answer(0, fixture.sample(0 ... 0.25, at: start))
+
+        fixture.nativeOffset = middle
+        fixture.observation.invalidate()
+        fixture.observation.request()
+        fixture.answer(1, fixture.sample(0 ... 0.25, at: start))
+
+        // The second scroll overtakes the outstanding remeasurement.
+        fixture.nativeOffset = end
+        fixture.observation.invalidate()
+        fixture.answer(2, fixture.sample(0.25 ... 0.5, at: middle))
+        fixture.observation.request()
+        fixture.answer(3, fixture.sample(0.25 ... 0.5, at: middle))
+        XCTAssertNil(fixture.observation.currentObservation)
+
+        fixture.deadlines.advance(by: EPUBLocationObservation.hintWindow)
+        fixture.answer(4, fixture.sample(0.5 ... 0.75, at: end))
+        XCTAssertEqual(fixture.accepted.map(\.sample.range), [0 ... 0.25, 0.5 ... 0.75])
+    }
+
     /// A second answer behind the scroll view is accepted and calibrates
     /// anew, so a layout the last calibration no longer describes cannot keep
     /// every answer out; the next answer is checked against the new one.

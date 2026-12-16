@@ -11,6 +11,7 @@ import ReadiumShared
 struct EPUBPublicationOutput {
     let locator: Locator?
     let viewport: NavigatorViewport
+    var quote: EPUBPositionQuote?
 }
 
 /// What a spread lets the navigator publish now.
@@ -21,6 +22,7 @@ struct EPUBSpreadPublicationInput: Equatable {
     let stamp: UInt64?
     /// The visible range of each reading-order index the spread shows.
     let progressions: [ReadingOrder.Index: ClosedRange<Double>]
+    var quote: EPUBPositionQuote?
 }
 
 /// What a spread's publishable inputs were captured from. A calculation is
@@ -31,7 +33,7 @@ struct EPUBPublicationKey: Equatable {
     let spreadIndex: Int
     let capability: EPUBSpreadFrameCapability
     /// The accepted observation's stamp of a reflowable spread; `nil` for fixed
-    /// layout. Equal geometry keeps it, so an equal sample does not supersede a
+    /// layout. Equal geometry and quote keep it, so an equal sample does not supersede a
     /// calculation already computing it.
     let stamp: UInt64?
 }

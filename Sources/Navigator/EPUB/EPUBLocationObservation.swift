@@ -23,9 +23,10 @@ struct EPUBProgressionSample: Equatable, Sendable {
     /// checked against the native scroll view. Not part of the sample's
     /// identity: one range of one document is one sample.
     var pageOffset: EPUBScrollOffset?
+    var quote: EPUBPositionQuote?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.capability == rhs.capability && lhs.range == rhs.range
+        lhs.capability == rhs.capability && lhs.range == rhs.range && lhs.quote == rhs.quote
     }
 }
 
@@ -49,13 +50,14 @@ enum EPUBProgressionReadOutcome: Equatable, Sendable {
     case failed
 
     /// Decodes a `readProgression` answer for the document issued `capability`.
-    /// A sample has exactly `capability`, `first`, `last`, `scrollX` and
+    /// A geometry sample has `capability`, `first`, `last`, `scrollX` and
     /// `scrollY`; the capability must be the expected one, both ends ordered,
     /// finite, non-Boolean numbers in 0...1, and the offset finite,
-    /// non-Boolean numbers.
+    /// non-Boolean numbers. An empty passage means no text, null acknowledges reuse.
     static func decoding(
         _ value: Any,
-        expecting capability: EPUBSpreadFrameCapability
+        expecting capability: EPUBSpreadFrameCapability,
+        reusing receipt: EPUBQuoteReceipt? = nil
     ) -> EPUBProgressionReadOutcome {
         // The script answers `null` when it cannot measure or no longer holds
         // the capability; WebKit delivers that as `NSNull`.
@@ -64,7 +66,7 @@ enum EPUBProgressionReadOutcome: Equatable, Sendable {
         }
         guard
             let payload = value as? [String: Any],
-            Set(payload.keys) == ["capability", "first", "last", "scrollX", "scrollY"],
+            Set(payload.keys).subtracting(["passage"]) == ["capability", "first", "last", "scrollX", "scrollY"],
             payload["capability"] as? String == capability.id.uuidString,
             let first = unitInterval(payload["first"]),
             let last = unitInterval(payload["last"]),
@@ -74,10 +76,24 @@ enum EPUBProgressionReadOutcome: Equatable, Sendable {
         else {
             return .invalid
         }
+        let quote: EPUBPositionQuote?
+        switch payload["passage"] {
+        case let text as String:
+            guard text.utf16.count <= 128 else { return .invalid }
+            quote = EPUBPositionQuote(text)
+        case is NSNull:
+            guard let receipt, receipt.capability == capability else { return .invalid }
+            quote = receipt.quote
+        case nil:
+            quote = nil
+        default:
+            return .invalid
+        }
         return .sample(EPUBProgressionSample(
             capability: capability,
             range: first ... last,
-            pageOffset: EPUBScrollOffset(x: scrollX, y: scrollY)
+            pageOffset: EPUBScrollOffset(x: scrollX, y: scrollY),
+            quote: quote
         ))
     }
 
@@ -155,8 +171,8 @@ enum EPUBObservationGrant: Equatable, Sendable {
     }
 }
 
-/// An accepted sample and its geometry stamp. The stamp names the sample, its
-/// range and capability: an equal sample keeps it across any invalidation. It
+/// An accepted sample and its stamp. The stamp identifies the range,
+/// passage and capability: an equal sample keeps it across any invalidation. It
 /// is identity, not currency.
 struct EPUBAcceptedObservation: Equatable, Sendable {
     let sample: EPUBProgressionSample
@@ -350,6 +366,7 @@ final class EPUBLocationObservation {
     /// obligation; a read already outstanding can no longer be accepted.
     func invalidate() {
         authorityRevision &+= 1
+        answeredBehindTheScrollView = false
         currentObservation = nil
     }
 

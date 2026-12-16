@@ -11,6 +11,7 @@ enum PageLocation: Equatable {
     case start
     case end
     case locator(Locator)
+    case savedPosition(Locator, EPUBPositionQuote)
 
     init(_ locator: Locator?) {
         self = locator.map { .locator($0) }
@@ -21,8 +22,8 @@ enum PageLocation: Equatable {
         switch self {
         case .start:
             return true
-        case let .locator(locator) where locator.locations.progression ?? 0 == 0:
-            return true
+        case let .locator(locator), let .savedPosition(locator, _):
+            return (locator.locations.progression ?? 0) == 0
         default:
             return false
         }
