@@ -827,6 +827,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         switch location.location {
         case let .locator(locator):
             return await go(to: locator, animated: location.animated, until: deadline)
+        case let .savedPosition(locator, quote):
+            return await go(to: locator, animated: location.animated, until: deadline, savedQuote: quote)
         case .start:
             return await scroll(toProgression: 0, animated: location.animated, until: deadline)
         case .end:
@@ -842,7 +844,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     private func go(
         to locator: Locator,
         animated: Bool,
-        until deadline: ContinuousClock.Instant
+        until deadline: ContinuousClock.Instant,
+        savedQuote: EPUBPositionQuote? = nil
     ) async -> Bool {
         if !["", "#"].contains(locator.href.string) {
             guard
@@ -859,8 +862,20 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             || locator.locations.fragments.contains { !$0.isEmpty }
             || locator.text.highlight != nil
 
-        if hasDocumentAnchor {
-            let outcome = await navigationOutcome(to: locator, animated: animated, until: deadline)
+        if hasDocumentAnchor || savedQuote != nil {
+            var target = locator
+            var anchorDeadline = deadline
+            if let savedQuote {
+                target.text.highlight = savedQuote.text
+                // Leave a third of the remaining shared budget for progression.
+                let now = stabilityBudget.clock.now()
+                let remaining = now.duration(to: deadline)
+                guard remaining > .zero else { return false }
+                anchorDeadline = now.advanced(by: remaining - remaining / 3)
+            }
+            let outcome = await navigationOutcome(
+                to: target, animated: animated, until: anchorDeadline, savedPosition: savedQuote != nil
+            )
             switch Self.anchorLandingDecision(for: outcome) {
             case .landed:
                 return true
@@ -949,7 +964,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     private func navigationOutcome(
         to locator: Locator,
         animated: Bool,
-        until deadline: ContinuousClock.Instant
+        until deadline: ContinuousClock.Instant,
+        savedPosition: Bool
     ) async -> EPUBLocatorCommandOutcome {
         guard let json = try? locator.jsonString() else {
             return .miss
@@ -961,6 +977,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             // A miss falls back to the locator's progression, so a late frame must
             // not end the landing: the page would settle away from the anchor.
             toleratesLateFrames: true,
+            savedPosition: savedPosition,
             deadline: EPUBLocatorOperationDeadline(expiringAt: deadline)
         )
         return result.outcome
@@ -979,7 +996,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         return EPUBSpreadPublicationInput(
             capability: capability,
             stamp: accepted.stamp,
-            progressions: [spread.first.index: accepted.sample.range]
+            progressions: [spread.first.index: accepted.sample.range],
+            quote: accepted.sample.quote
         )
     }
 

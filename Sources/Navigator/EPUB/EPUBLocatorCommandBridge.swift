@@ -325,7 +325,8 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
     private static let invalidateScript = "return readerLocatorCommands.invalidate(token);"
     private static let acceptFrameCapabilityScript =
         "readerLocatorCommands.acceptFrameCapability(capability, forwardToChildFrames);"
-    private static let readProgressionScript = "return readerLocatorCommands.readProgression(expectedCapability);"
+    private static let readProgressionScript = "return readerLocatorCommands.readProgression(expectedCapability, receipt, token);"
+    private var quoteReceipt: EPUBQuoteReceipt?
     private static let visibleTextScript = """
     const range = document.caretRangeFromPoint(globalThis.innerWidth / 2, globalThis.innerHeight / 2);
     if (!range) return '';
@@ -416,7 +417,7 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
     /// observation shares it, so its deadlines and the transport's run on one
     /// clock.
     let deadlineScheduler: EPUBDeadlineScheduler
-    private let invokeLocationScript: LocationScriptInvocation
+    var invokeLocationScript: LocationScriptInvocation
     /// The one physical reflowable capability injection or progression read
     /// this web view may have outstanding.
     private let locationTransport: EPUBLocationTransport
@@ -526,6 +527,7 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
         documentEpoch += 1
         currentFrameCapability = nil
         framesByID.removeAll(keepingCapacity: true)
+        quoteReceipt = nil
         registry.removeAll()
         latestSequences.removeAll(keepingCapacity: true)
         decorationActivationStates.removeAll(keepingCapacity: true)
@@ -553,6 +555,7 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
     func revokeFrameCapability() {
         currentFrameCapability = nil
         framesByID.removeAll(keepingCapacity: true)
+        quoteReceipt = nil
         registry.removeAll()
         endHandshake(failed: false)
         locationTransport.close()
@@ -641,6 +644,8 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
             return .frameUnavailable
         }
         let capability = storedFrame.capability
+        let receipt = quoteReceipt.flatMap { $0.matches(frameID, capability) ? $0 : nil }
+        let token = UUID().uuidString
         let invoke = invokeLocationScript
         let started = locationTransport.start(
             until: deadline,
@@ -648,7 +653,7 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
                 invoke(
                     webView,
                     Self.readProgressionScript,
-                    ["expectedCapability": capability.id.uuidString],
+                    ["expectedCapability": capability.id.uuidString, "receipt": receipt?.token ?? "", "token": token],
                     storedFrame.info,
                     done
                 )
@@ -657,12 +662,17 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
                 guard let self else {
                     return
                 }
-                completion(progressionReadOutcome(
+                let outcome = progressionReadOutcome(
                     delivery,
                     targetKey: targetKey,
                     frameID: frameID,
-                    capability: capability
-                ))
+                    capability: capability,
+                    receipt: receipt
+                )
+                if case let .sample(sample) = outcome {
+                    quoteReceipt = EPUBQuoteReceipt(frame: frameID, capability: capability, token: token, quote: sample.quote)
+                }
+                completion(outcome)
             }
         )
         return started ? .started : .deadlinePassed
@@ -677,7 +687,8 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
         _ delivery: EPUBLocationTransport.Delivery,
         targetKey: String,
         frameID: String,
-        capability: EPUBSpreadFrameCapability
+        capability: EPUBSpreadFrameCapability,
+        receipt: EPUBQuoteReceipt?
     ) -> EPUBProgressionReadOutcome {
         guard case let .completed(result) = delivery else {
             return .expired
@@ -692,7 +703,7 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
         case .failure:
             return .failed
         case let .success(value):
-            return .decoding(value, expecting: capability)
+            return .decoding(value, expecting: capability, reusing: receipt)
         }
     }
 
@@ -816,6 +827,7 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
         targetHREF: AnyURL,
         animated: Bool,
         toleratesLateFrames: Bool,
+        savedPosition: Bool = false,
         deadline: EPUBLocatorOperationDeadline
     ) async -> EPUBLocatorCommandResult {
         let token = nextToken(
@@ -857,6 +869,7 @@ final class EPUBLocatorCommandBridge: NSObject, Loggable {
                     "payload": locatorJSON,
                     "animated": animated,
                     "toleratesLateFrames": toleratesLateFrames,
+                    "savedPosition": savedPosition,
                 ],
                 token: token,
                 in: storedFrame.info,
@@ -1722,5 +1735,35 @@ extension EPUBLocatorCommandBridge: WKScriptMessageHandler {
             endHandshake(failed: false)
         }
         onFrameRegistered?(registration.capability)
+    }
+}
+
+extension EPUBLocatorCommandBridge {
+    /// A fixed spread has no progression observer. Read its leading resource once
+    /// under the same initialization deadline that bounds its layout.
+    func fixedPositionQuote(
+        href: AnyURL, capability: EPUBSpreadFrameCapability, until deadline: EPUBLocatorOperationDeadline
+    ) async -> EPUBPositionQuote? {
+        guard let key = frameKey(forTarget: href),
+              case let .selected(id, frame, view) = selectCommandFrame(for: key),
+              frame.capability == capability else { return nil }
+        do {
+            let result: EPUBProgressionReadOutcome = try await EPUBLocatorCommandWatchdog.run(until: deadline, clock: clock) {
+                let raw = try await view.callAsyncJavaScript(
+                    Self.readProgressionScript,
+                    arguments: ["expectedCapability": capability.id.uuidString, "receipt": "", "token": UUID().uuidString],
+                    in: frame.info,
+                    contentWorld: Self.contentWorld
+                )
+                return .decoding(raw ?? NSNull(), expecting: capability)
+            }
+            guard currentFrameCapability == capability,
+                  registry.select(href: key, capability: capability) == .selected(id),
+                  case let .sample(sample) = result else { return nil }
+            return sample.quote
+        } catch {
+            // Geometry still locates a fixed spread without a passage.
+            return nil
+        }
     }
 }

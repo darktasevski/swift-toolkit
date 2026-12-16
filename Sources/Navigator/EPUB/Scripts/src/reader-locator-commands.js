@@ -4,6 +4,7 @@
 
 import { TextQuoteAnchor } from "./vendor/hypothesis/anchoring/types";
 import { getClientRectsNoOverlap } from "./rect";
+import { capturePassage, nearestPassage } from "./position-quote";
 import { revealDetailsAround } from "./details-reveal";
 import {
   isRTL,
@@ -53,6 +54,7 @@ const NAVIGATE_KEYS = new Set([
   "payload",
   "animated",
   "toleratesLateFrames",
+  "savedPosition",
 ]);
 const NAVIGATE_PROGRESSION_KEYS = new Set(["kind", "progression", "animated"]);
 const VALIDATE_UNIQUE_TEXT_KEYS = new Set(["kind", "payload", "cssSelector"]);
@@ -1691,8 +1693,7 @@ async function awaitOffsetStability(
 // not completely occluded under bounded interior hit-testing, and stays visible
 // through the capped same-origin ancestor-frame chain. Returns only closed
 // reason codes — never text, locators, hrefs, or geometry.
-function verifyEffectiveVisibility(locator) {
-  const range = resolveLocator(locator);
+function verifyEffectiveVisibility(locator, range = resolveLocator(locator)) {
   if (!range) {
     return { status: "miss", reason: "notFound", range: null };
   }
@@ -1767,6 +1768,7 @@ function verifyEffectiveVisibility(locator) {
 async function landAndVerify(
   locator,
   initialRange,
+  occurrence,
   token,
   animated,
   toleratesLateFrames,
@@ -1816,7 +1818,10 @@ async function landAndVerify(
       return { status: "cancelled" };
     }
 
-    const verification = verifyEffectiveVisibility(locator);
+    if (occurrence && !occurrence.current()) {
+      return { status: "miss", reason: "geometryUnverifiable" };
+    }
+    const verification = verifyEffectiveVisibility(locator, occurrence?.range);
     if (verification.status === "visible") {
       return { status: "visible" };
     }
@@ -1851,7 +1856,9 @@ async function navigateLocator(command, token, signal, deadlineAt) {
   if (
     command.kind !== "navigateLocator" ||
     typeof command.animated !== "boolean" ||
-    typeof command.toleratesLateFrames !== "boolean"
+    typeof command.toleratesLateFrames !== "boolean" ||
+    (command.savedPosition !== undefined &&
+      typeof command.savedPosition !== "boolean")
   ) {
     reject("invalidCommand");
   }
@@ -1862,7 +1869,20 @@ async function navigateLocator(command, token, signal, deadlineAt) {
   if (signal?.aborted || !isCurrent(token)) {
     return commandResult(token, "cancelled", "staleToken");
   }
-  const range = resolveLocator(locator);
+  const expired = () =>
+    performance.now() >= deadlineAt || signal?.aborted || !isCurrent(token);
+  const occurrence =
+    command.savedPosition === true
+      ? nearestPassage(
+          locator,
+          (node) => endpointCSSSuppression(node) === "visible",
+          expired
+        )
+      : null;
+  const range =
+    command.savedPosition === true
+      ? occurrence?.range
+      : resolveLocator(locator);
   if (!range) {
     return commandResult(token, "miss", "notFound");
   }
@@ -1883,6 +1903,7 @@ async function navigateLocator(command, token, signal, deadlineAt) {
   const landing = await landAndVerify(
     locator,
     range,
+    occurrence,
     token,
     command.animated,
     command.toleratesLateFrames,
@@ -2278,7 +2299,7 @@ function acceptFrameCapability(token, forwardToChildFrames = true) {
 // identify the resource frame on its own: a direct same-origin child frame that
 // holds the capability answers too, so the native side must read in the main frame
 // it selected. Read-only: it never scrolls, registers a frame, or touches a command.
-function readProgression(expectedCapability) {
+function readProgression(expectedCapability, receipt, token) {
   if (frameCapability === null || expectedCapability !== frameCapability) {
     return null;
   }
@@ -2286,13 +2307,28 @@ function readProgression(expectedCapability) {
   if (!range) {
     return null;
   }
-  return {
+  const sample = {
     capability: frameCapability,
     first: range.first,
     last: range.last,
     scrollX: globalThis.scrollX,
     scrollY: globalThis.scrollY,
   };
+  if (typeof token === "string") {
+    try {
+      sample.passage = capturePassage(
+        frameCapability,
+        receipt,
+        token,
+        (node) => endpointCSSSuppression(node) === "visible",
+        (caret) => verifyEffectiveVisibility(null, caret).status === "visible"
+      );
+    } catch (_) {
+      // A document without a measurable caret can still publish geometry.
+      sample.passage = "";
+    }
+  }
+  return sample;
 }
 
 // Receives a capability forwarded by the parent wrapper frame. Accepts it only as

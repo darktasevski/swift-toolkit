@@ -350,6 +350,16 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
         }
     }
 
+    private var fixedQuote: (capability: EPUBSpreadFrameCapability, quote: EPUBPositionQuote?)?
+
+    override func publicationInput() -> EPUBSpreadPublicationInput? {
+        guard var input = super.publicationInput() else { return nil }
+        if fixedQuote?.capability == input.capability {
+            input.quote = fixedQuote?.quote
+        }
+        return input
+    }
+
     override func initializeSpread() async -> EPUBSpreadReadiness.InitializationOutcome {
         let generation = readiness.generation
         guard let layoutLease = readiness.acquireWriterLease(for: generation) else {
@@ -357,6 +367,15 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
         }
         let stabilityDeadline = resolveInitializationStabilityDeadline(for: .sharedInitialization)
         let succeeded = await applyLatestLayout(stabilityDeadline: stabilityDeadline)
+        if succeeded, let capability = readiness.currentFrameCapability {
+            let quote = await locatorCommandBridge.fixedPositionQuote(
+                href: spread.first.link.url(), capability: capability,
+                until: EPUBLocatorOperationDeadline(expiringAt: stabilityDeadline)
+            )
+            if generation == readiness.generation, capability == readiness.currentFrameCapability {
+                fixedQuote = (capability, quote)
+            }
+        }
         readiness.finishInitialization(
             layoutLease,
             outcome: succeeded ? .succeeded : .failed
