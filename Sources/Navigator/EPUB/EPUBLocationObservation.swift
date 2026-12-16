@@ -366,6 +366,7 @@ final class EPUBLocationObservation {
     /// obligation; a read already outstanding can no longer be accepted.
     func invalidate() {
         authorityRevision &+= 1
+        answeredBehindTheScrollView = false
         currentObservation = nil
     }
 
