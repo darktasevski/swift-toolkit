@@ -6,6 +6,8 @@ import { isScrollModeEnabled, progressionScrollTarget } from "./progression";
 
 const LIMIT = 128;
 const CHUNK = 512;
+const CAPTURE_MS = 50;
+const INCOMPLETE = Symbol("incomplete passage");
 let previous;
 let observer;
 let revision = 0;
@@ -55,13 +57,13 @@ function glyph(node, offset, width) {
 }
 
 // Skip invisible prefixes of a long text node without measuring each scalar.
-function firstVisible(node, verify) {
+function firstVisible(node, verify, expired) {
   const range = document.createRange();
   range.selectNodeContents(node);
-  if (!intersectsViewport(range)) return -1;
   let lo = 0;
   let hi = node.length;
   while (hi - lo > 32) {
+    if (expired()) throw INCOMPLETE;
     const mid = Math.floor((lo + hi) / 2);
     range.setEnd(node, mid);
     if (intersectsViewport(range)) hi = mid;
@@ -69,6 +71,7 @@ function firstVisible(node, verify) {
   }
   if (/[\uDC00-\uDFFF]/u.test(node.substringData(lo, 1))) lo -= 1;
   for (let i = lo; i < node.length; ) {
+    if (expired()) throw INCOMPLETE;
     const scalar = String.fromCodePoint(
       node.substringData(i, 2).codePointAt(0)
     );
@@ -90,7 +93,7 @@ function clean(text) {
 
 // Carry the last cluster across chunks and inline elements. Normalizing each
 // DOM node separately would lose compositions at a styling boundary.
-function* renderedText(visible, verify, expired) {
+function* renderedText(suppression, verify, expired) {
   if (!document.body) return;
   const walker = document.createTreeWalker(
     document.body,
@@ -106,10 +109,14 @@ function* renderedText(visible, verify, expired) {
     for (const { segment, index } of segmenter.segment(pending)) {
       if (!final && index + segment.length === pending.length) break;
       const normalized = segment.normalize("NFC");
+      let source = index;
       for (const scalar of normalized) {
-        if (!(space && scalar === " "))
-          yield { scalar, point: positions[index] };
+        // Only an unchanged cluster has known interior DOM boundaries.
+        const point =
+          source === index || segment === normalized ? positions[source] : null;
+        if (!(space && scalar === " ")) yield { scalar, point };
         space = scalar === " ";
+        source += scalar.length;
       }
       used = index + segment.length;
     }
@@ -119,24 +126,23 @@ function* renderedText(visible, verify, expired) {
 
   const range = document.createRange();
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (expired()) return;
+    if (expired()) throw INCOMPLETE;
     if (
       !node.length ||
       node.parentElement?.closest("script,style,noscript,[hidden]")
     )
       continue;
     range.selectNodeContents(node);
-    if (
-      !range.getClientRects().length ||
-      (seeking && !intersectsViewport(range))
-    )
+    if (seeking ? !intersectsViewport(range) : !range.getClientRects().length)
       continue;
-    if (!visible(node)) continue;
-    let offset = seeking ? firstVisible(node, verify) : 0;
+    const status = suppression(node);
+    if (status === "suppressed") continue;
+    if (status !== "visible") throw INCOMPLETE;
+    let offset = seeking ? firstVisible(node, verify, expired) : 0;
     if (offset < 0) continue;
     seeking = false;
     while (offset < node.length) {
-      if (expired()) return;
+      if (expired()) throw INCOMPLETE;
       let chunk = node.substringData(offset, CHUNK);
       if (
         /[\uD800-\uDBFF]$/u.test(chunk) &&
@@ -154,12 +160,21 @@ function* renderedText(visible, verify, expired) {
         offset += scalar.length;
       }
       yield* flush(false);
+      // An unbroken combining sequence would otherwise be segmented again
+      // on every chunk and grow without limit.
+      if (pending.length > CHUNK) throw INCOMPLETE;
     }
   }
   yield* flush(true);
 }
 
-export function capturePassage(capability, receipt, token, visible, verify) {
+export function capturePassage(
+  capability,
+  receipt,
+  token,
+  suppression,
+  verify
+) {
   const root = document.scrollingElement;
   const key = [
     capability,
@@ -175,11 +190,24 @@ export function capturePassage(capability, receipt, token, visible, verify) {
     previous.token = token;
     return null;
   }
+  const deadline = performance.now() + CAPTURE_MS;
+  const expired = () => performance.now() >= deadline;
+  let remaining = LIMIT;
+  const checkCaret = (caret) => {
+    if (remaining-- === 0) throw INCOMPLETE;
+    return verify(caret);
+  };
   let text = "";
-  for (const { scalar } of renderedText(visible, verify, () => false)) {
-    if (text.length + scalar.length > LIMIT) break;
-    text += scalar;
-    if (text.length === LIMIT) break;
+  try {
+    for (const { scalar } of renderedText(suppression, checkCaret, expired)) {
+      if (text.length + scalar.length > LIMIT) break;
+      text += scalar;
+      if (text.length === LIMIT) break;
+    }
+    if (expired()) throw INCOMPLETE;
+  } catch (error) {
+    if (error !== INCOMPLETE) throw error;
+    text = "";
   }
   previous = { key, token };
   return text.trimEnd();
@@ -205,7 +233,16 @@ function layoutOffset(range, axis) {
 
 // Keep just the candidate window and the nearest range. A partial traversal
 // cannot prove that there isn't a nearer occurrence or a tie.
-export function nearestPassage(locator, visible, expired) {
+export function nearestPassage(locator, suppression, expired) {
+  try {
+    return findNearest(locator, suppression, expired);
+  } catch (error) {
+    if (error !== INCOMPLETE) throw error;
+    return null;
+  }
+}
+
+function findNearest(locator, suppression, expired) {
   const quote = locator.text?.highlight;
   const progression = locator.locations?.progression;
   if (!quote || quote.length > LIMIT || !Number.isFinite(progression))
@@ -221,12 +258,13 @@ export function nearestPassage(locator, visible, expired) {
   const root = document.scrollingElement;
   const target =
     progression * (axis.useY ? root.scrollHeight : root.scrollWidth);
-  for (const { scalar, point } of renderedText(visible, null, expired)) {
+  for (const { scalar, point } of renderedText(suppression, null, expired)) {
     points[offset % quote.length] = point;
     offset += scalar.length;
     windowText = (windowText + scalar).slice(-quote.length);
     if (windowText !== quote) continue;
     const start = points[offset % quote.length];
+    if (!start) return null;
     const range = glyph(start.node, start.offset, start.width);
     const position = layoutOffset(range, axis);
     if (position === null) return null;

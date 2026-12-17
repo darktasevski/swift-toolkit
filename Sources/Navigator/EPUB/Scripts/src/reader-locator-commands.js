@@ -1873,11 +1873,7 @@ async function navigateLocator(command, token, signal, deadlineAt) {
     performance.now() >= deadlineAt || signal?.aborted || !isCurrent(token);
   const occurrence =
     command.savedPosition === true
-      ? nearestPassage(
-          locator,
-          (node) => endpointCSSSuppression(node) === "visible",
-          expired
-        )
+      ? nearestPassage(locator, endpointCSSSuppression, expired)
       : null;
   const range =
     command.savedPosition === true
@@ -2320,7 +2316,7 @@ function readProgression(expectedCapability, receipt, token) {
         frameCapability,
         receipt,
         token,
-        (node) => endpointCSSSuppression(node) === "visible",
+        endpointCSSSuppression,
         (caret) => verifyEffectiveVisibility(null, caret).status === "visible"
       );
     } catch (_) {
