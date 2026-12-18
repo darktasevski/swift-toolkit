@@ -7,7 +7,10 @@ import { isScrollModeEnabled, progressionScrollTarget } from "./progression";
 const LIMIT = 128;
 const CHUNK = 512;
 const CAPTURE_MS = 50;
+// A whole-resource search hands the page back this often.
+const SEARCH_SLICE_MS = 8;
 const INCOMPLETE = Symbol("incomplete passage");
+const PAUSE = Symbol("pause");
 let previous;
 let observer;
 let revision = 0;
@@ -93,7 +96,7 @@ function clean(text) {
 
 // Carry the last cluster across chunks and inline elements. Normalizing each
 // DOM node separately would lose compositions at a styling boundary.
-function* renderedText(suppression, verify, expired) {
+function* renderedText(suppression, verify, expired, due = () => false) {
   if (!document.body) return;
   const walker = document.createTreeWalker(
     document.body,
@@ -127,6 +130,7 @@ function* renderedText(suppression, verify, expired) {
   const range = document.createRange();
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (expired()) throw INCOMPLETE;
+    if (due()) yield PAUSE;
     if (
       !node.length ||
       node.parentElement?.closest("script,style,noscript,[hidden]")
@@ -143,6 +147,7 @@ function* renderedText(suppression, verify, expired) {
     seeking = false;
     while (offset < node.length) {
       if (expired()) throw INCOMPLETE;
+      if (due()) yield PAUSE;
       let chunk = node.substringData(offset, CHUNK);
       if (
         /[\uD800-\uDBFF]$/u.test(chunk) &&
@@ -233,17 +238,18 @@ function layoutOffset(range, axis) {
 }
 
 // Keep just the candidate window and the nearest range. A partial traversal
-// cannot prove that there isn't a nearer occurrence or a tie.
-export function nearestPassage(locator, suppression, expired) {
+// cannot prove that there isn't a nearer occurrence or a tie. `pause` returns
+// the page to its event loop, so a cancellation can reach `expired`.
+export async function nearestPassage(locator, suppression, expired, pause) {
   try {
-    return findNearest(locator, suppression, expired);
+    return await findNearest(locator, suppression, expired, pause);
   } catch (error) {
     if (error !== INCOMPLETE) throw error;
     return null;
   }
 }
 
-function findNearest(locator, suppression, expired) {
+async function findNearest(locator, suppression, expired, pause) {
   const quote = locator.text?.highlight;
   const progression = locator.locations?.progression;
   if (!quote || quote.length > LIMIT || !Number.isFinite(progression))
@@ -258,7 +264,17 @@ function findNearest(locator, suppression, expired) {
   let distance = Infinity;
   // Rank on the same page grid as the candidates: where the progression lands.
   const { target } = axis;
-  for (const { scalar, point } of renderedText(suppression, null, expired)) {
+  let sliceEnd = performance.now() + SEARCH_SLICE_MS;
+  const due = () => performance.now() >= sliceEnd;
+  for (const item of renderedText(suppression, null, expired, due)) {
+    if (item === PAUSE) {
+      await pause();
+      // Candidates measured under two layouts cannot be ranked together.
+      if (layoutRevision() !== version) return null;
+      sliceEnd = performance.now() + SEARCH_SLICE_MS;
+      continue;
+    }
+    const { scalar, point } = item;
     points[offset % quote.length] = point;
     offset += scalar.length;
     windowText = (windowText + scalar).slice(-quote.length);

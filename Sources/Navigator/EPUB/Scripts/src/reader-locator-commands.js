@@ -80,6 +80,18 @@ const requestFrame = globalThis.requestAnimationFrame.bind(globalThis);
 const cancelFrame = globalThis.cancelAnimationFrame.bind(globalThis);
 const scheduleTimeout = globalThis.setTimeout.bind(globalThis);
 const cancelTimeout = globalThis.clearTimeout.bind(globalThis);
+// A posted message, unlike a chained zero timeout, is not clamped to 4 ms, which
+// added half again to a long search.
+function yieldToPage() {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+}
 const FRAME_DEADLINE_MILLISECONDS = 250;
 const latestSequences = new Map();
 const decorationGroups = new Map();
@@ -1873,17 +1885,23 @@ async function navigateLocator(command, token, signal, deadlineAt) {
     performance.now() >= deadlineAt || signal?.aborted || !isCurrent(token);
   const occurrence =
     command.savedPosition === true
-      ? nearestPassage(locator, endpointCSSSuppression, expired)
+      ? await nearestPassage(
+          locator,
+          endpointCSSSuppression,
+          expired,
+          yieldToPage
+        )
       : null;
+  // A search the caller superseded ends without an occurrence; it is not a miss.
+  if (signal?.aborted || !isCurrent(token)) {
+    return commandResult(token, "cancelled", "staleToken");
+  }
   const range =
     command.savedPosition === true
       ? occurrence?.range
       : resolveLocator(locator);
   if (!range) {
     return commandResult(token, "miss", "notFound");
-  }
-  if (signal?.aborted || !isCurrent(token)) {
-    return commandResult(token, "cancelled", "staleToken");
   }
   const preScrollFrame = countingLateFrames(
     await nextFrame(token, signal, deadlineAt),
