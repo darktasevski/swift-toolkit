@@ -246,7 +246,7 @@ enum EPUBSpreadViewHosting {
     }
 }
 
-/// Records the link reports a spread view hands its delegate; everything else is ignored.
+/// Records link reports and supplies content insets for hosted spreads.
 @MainActor
 final class RecordingSpreadDelegate: @preconcurrency EPUBSpreadViewDelegate {
     var contentInset: UIEdgeInsets = .zero

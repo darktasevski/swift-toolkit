@@ -5,6 +5,7 @@
 //
 
 @testable import ReadiumNavigator
+import ReadiumShared
 import UIKit
 import WebKit
 import XCTest
@@ -12,25 +13,56 @@ import XCTest
 @MainActor
 final class EPUBFixedPageAlignmentTests: XCTestCase {
     func testEnlargedPageCentersBetweenPortraitInsets() async throws {
-        try await assertPageCentered(
-            viewport: "width=120, height=300",
+        try await assertPagesCentered(
+            EPUBSpreadViewHosting.makeFixedSpreadView(chapter: page("width=120, height=300")),
             size: CGSize(width: 393, height: 852),
             insets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
         )
     }
 
     func testReducedPageCentersBetweenLandscapeInsets() async throws {
-        try await assertPageCentered(
-            viewport: "width=300, height=400",
+        try await assertPagesCentered(
+            EPUBSpreadViewHosting.makeFixedSpreadView(chapter: page("width=300, height=400")),
             size: CGSize(width: 852, height: 393),
             insets: UIEdgeInsets(top: 0, left: 59, bottom: 20, right: 59)
         )
     }
 
-    private func assertPageCentered(viewport: String, size: CGSize, insets: UIEdgeInsets) async throws {
-        let spread = EPUBSpreadViewHosting.makeFixedSpreadView(
-            chapter: #"<html><head><meta name="viewport" content="\#(viewport)"></head><body></body></html>"#
+    func testFacingPagesWithDifferentSizesShareTheSafeAreaCenter() async throws {
+        let size = CGSize(width: 852, height: 393)
+        let left = Link(href: "left.html", mediaType: .html)
+        let right = Link(href: "right.html", mediaType: .html)
+        let publication = Publication(
+            manifest: Manifest(metadata: Metadata(title: "Facing pages", layout: .fixed), readingOrder: [left, right]),
+            container: CompositeContainer(
+                SingleResourceContainer(resource: DataResource(string: page("width=300, height=373")), at: left.url()),
+                SingleResourceContainer(resource: DataResource(string: page("width=600, height=746")), at: right.url())
+            )
         )
+        let model = EPUBNavigatorViewModel(publication: publication, readingOrder: [left, right], config: .init())
+        model.viewSizeWillChange(size)
+        let pair = EPUBDoubleSpread(
+            first: EPUBSpreadResource(index: 0, link: left),
+            second: EPUBSpreadResource(index: 1, link: right)
+        )
+        try await assertPagesCentered(
+            EPUBFixedSpreadView(viewModel: model, spread: .double(pair), scripts: [], animatedLoad: false),
+            size: size,
+            insets: UIEdgeInsets(top: 0, left: 59, bottom: 20, right: 59),
+            selectors: ["#page-left", "#page-right"]
+        )
+    }
+
+    private func page(_ viewport: String) -> String {
+        #"<html><head><meta name="viewport" content="\#(viewport)"></head><body></body></html>"#
+    }
+
+    private func assertPagesCentered(
+        _ spread: EPUBFixedSpreadView,
+        size: CGSize,
+        insets: UIEdgeInsets,
+        selectors: [String] = ["iframe"]
+    ) async throws {
         let delegate = RecordingSpreadDelegate()
         delegate.contentInset = insets
         spread.delegate = delegate
@@ -45,10 +77,15 @@ final class EPUBFixedPageAlignmentTests: XCTestCase {
         spread.layoutIfNeeded()
         try await EPUBSpreadViewHosting.waitForReady(in: spread)
 
-        let result = try await spread.webView.evaluateJavaScript(
-            "document.querySelector('iframe').getBoundingClientRect().toJSON()"
-        )
-        let frame = try spread.convertRectToNavigatorSpace(XCTUnwrap(CGRect(json: result)))
-        XCTAssertEqual(frame.midY, spread.bounds.inset(by: insets).midY, accuracy: 1)
+        for selector in selectors {
+            let result = try await spread.webView.callAsyncJavaScript(
+                "return document.querySelector(selector).getBoundingClientRect().toJSON()",
+                arguments: ["selector": selector],
+                in: nil,
+                contentWorld: .page
+            )
+            let frame = try spread.convertRectToNavigatorSpace(XCTUnwrap(CGRect(json: result)))
+            XCTAssertEqual(frame.midY, spread.bounds.inset(by: insets).midY, accuracy: 1, selector)
+        }
     }
 }

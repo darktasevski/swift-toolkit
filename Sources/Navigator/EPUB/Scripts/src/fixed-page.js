@@ -140,10 +140,11 @@ export function FixedPage(iframeId, pageType) {
         _iframe.style.transform = "none";
       }
     } else {
-      // Convert the safe area's center shift from view points to unscaled CSS pixels.
-      var verticalOffset =
-        (_safeAreaInsets.top - _safeAreaInsets.bottom) / (2 * scale);
-      _iframe.style.top = "calc(50% + " + verticalOffset + "px)";
+      // Facing pages share a viewport even when their individual scales differ.
+      var fullHeight =
+        _safeAreaInsets.top + _viewportSize.height + _safeAreaInsets.bottom;
+      var centerY = _safeAreaInsets.top + _viewportSize.height / 2;
+      _iframe.style.top = (100 * centerY) / fullHeight + "%";
       if (needsHorizontalCenter) {
         _iframe.style.transform = "translate(-50%, -50%)";
       } else {
