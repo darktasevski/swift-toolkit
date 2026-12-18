@@ -38,7 +38,7 @@ export function isRTL(style = getComputedStyle(document.documentElement)) {
 
 // Which axis the document advances along, which way, and how far along it the
 // viewport is, as an offset that grows from 0 in both directions.
-function readScrollGeometry() {
+export function readScrollGeometry() {
   const style = getComputedStyle(document.documentElement);
   const isScroll = isScrollModeEnabled();
   const useY = isScroll && !isVerticalWritingMode(style);

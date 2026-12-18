@@ -2,7 +2,11 @@
 // Use of this source code is governed by the BSD-style license
 // available in the top-level LICENSE file of the project.
 
-import { isScrollModeEnabled, progressionScrollTarget } from "./progression";
+import {
+  isScrollModeEnabled,
+  progressionScrollTarget,
+  readScrollGeometry,
+} from "./progression";
 
 const LIMIT = 128;
 const CHUNK = 512;
@@ -11,6 +15,7 @@ const CAPTURE_MS = 50;
 const SEARCH_SLICE_MS = 8;
 const INCOMPLETE = Symbol("incomplete passage");
 const PAUSE = Symbol("pause");
+const UNRENDERED = "script,style,noscript,[hidden]";
 let previous;
 let observer;
 let revision = 0;
@@ -87,6 +92,70 @@ function firstVisible(node, verify, expired) {
   return -1;
 }
 
+function isText(node) {
+  return (
+    node.nodeType === Node.TEXT_NODE ||
+    node.nodeType === Node.CDATA_SECTION_NODE
+  );
+}
+
+// In-flow content runs along the progression axis in document order, so what
+// ends before the viewport is a prefix of the document. Bisect each level of
+// the tree for it instead of measuring every text node before the page. The
+// prefix stops a viewport short, so text drawn a little out of order, such as
+// an overflowing word or a float, still meets the exact walk.
+function leadingNode(expired) {
+  const { useY, isRTL } = readScrollGeometry();
+  const range = document.createRange();
+  // Whether every box of `node` ends a viewport before this one, or null when
+  // it has none to tell by.
+  const endsEarlier = (node) => {
+    let rects;
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.matches(UNRENDERED)) return null;
+      rects = node.getClientRects();
+    } else if (isText(node) && node.length) {
+      range.selectNodeContents(node);
+      rects = range.getClientRects();
+    } else return null;
+    let measured = false;
+    for (const r of rects) {
+      if (!(r.width > 0 && r.height > 0)) continue;
+      measured = true;
+      if (
+        !(useY
+          ? r.bottom <= -innerHeight
+          : isRTL
+          ? r.left >= 2 * innerWidth
+          : r.right <= -innerWidth)
+      )
+        return false;
+    }
+    return measured || null;
+  };
+  let node = document.body;
+  while (node.firstChild) {
+    const children = node.childNodes;
+    let lo = 0;
+    let hi = children.length;
+    while (lo < hi) {
+      if (expired()) throw INCOMPLETE;
+      const mid = (lo + hi) >>> 1;
+      let probe = mid;
+      let earlier = null;
+      while (probe < hi && (earlier = endsEarlier(children[probe])) === null) {
+        if (expired()) throw INCOMPLETE;
+        probe += 1;
+      }
+      if (earlier) lo = probe + 1;
+      else hi = mid;
+    }
+    // Past every child: start in the last, which the exact walk passes over.
+    node = children[Math.min(lo, children.length - 1)];
+  }
+  return node;
+}
+
 function clean(text) {
   return text
     .replace(/[\u202a-\u202e\u2066-\u2069\ufeff\u200b]/gu, "")
@@ -128,14 +197,17 @@ function* renderedText(suppression, verify, expired, due = () => false) {
   }
 
   const range = document.createRange();
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+  let node;
+  if (seeking) {
+    walker.currentNode = leadingNode(expired);
+    node = isText(walker.currentNode) ? walker.currentNode : walker.nextNode();
+  } else {
+    node = walker.nextNode();
+  }
+  for (; node; node = walker.nextNode()) {
     if (expired()) throw INCOMPLETE;
     if (due()) yield PAUSE;
-    if (
-      !node.length ||
-      node.parentElement?.closest("script,style,noscript,[hidden]")
-    )
-      continue;
+    if (!node.length || node.parentElement?.closest(UNRENDERED)) continue;
     range.selectNodeContents(node);
     if (seeking ? !intersectsViewport(range) : !range.getClientRects().length)
       continue;
