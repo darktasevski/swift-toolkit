@@ -140,9 +140,9 @@ export function FixedPage(iframeId, pageType) {
         _iframe.style.transform = "none";
       }
     } else {
-      // Content fits or is page fit: center vertically
-      // Keep the CSS centering but adjust for safe area insets
-      var verticalOffset = _safeAreaInsets.top - _safeAreaInsets.bottom;
+      // Convert the safe area's center shift from view points to unscaled CSS pixels.
+      var verticalOffset =
+        (_safeAreaInsets.top - _safeAreaInsets.bottom) / (2 * scale);
       _iframe.style.top = "calc(50% + " + verticalOffset + "px)";
       if (needsHorizontalCenter) {
         _iframe.style.transform = "translate(-50%, -50%)";
