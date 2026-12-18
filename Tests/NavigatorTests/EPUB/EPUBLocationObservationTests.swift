@@ -416,6 +416,38 @@ final class EPUBLocationObservationTests: XCTestCase {
         XCTAssertNil(fixture.observation.unavailability, "The success left the next obligation without a retry")
     }
 
+    /// A passage capture that ran out of its budget is retried once before
+    /// the location is published, and the retry's passage is the one kept.
+    func test_anIncompletePassageIsReadAgainBeforeItsLocationIsPublished() throws {
+        let fixture = ObservationFixture()
+        let quote = try XCTUnwrap(EPUBPositionQuote("The first visible line."))
+        fixture.observation.request()
+        fixture.answer(0, fixture.sample(0 ... 0.25, passageIncomplete: true))
+
+        XCTAssertTrue(fixture.accepted.isEmpty, "An incomplete passage was published")
+        XCTAssertTrue(fixture.observation.hasObligation)
+        fixture.deadlines.advance(by: EPUBLocationObservation.retryGap)
+        fixture.answer(1, fixture.sample(0 ... 0.25, quote: quote))
+
+        XCTAssertEqual(fixture.accepted.map(\.sample.quote), [quote])
+        XCTAssertNil(fixture.observation.unavailability)
+    }
+
+    /// A passage that is incomplete again on the retry is unknown: the
+    /// location is still published, without a passage.
+    func test_aPassageIncompleteTwicePublishesTheLocationWithoutIt() {
+        let fixture = ObservationFixture()
+        fixture.observation.request()
+        fixture.answer(0, fixture.sample(0 ... 0.25, passageIncomplete: true))
+        fixture.deadlines.advance(by: EPUBLocationObservation.retryGap)
+        fixture.answer(1, fixture.sample(0 ... 0.25, passageIncomplete: true))
+
+        XCTAssertEqual(fixture.accepted.map(\.sample.range), [0 ... 0.25])
+        XCTAssertNil(fixture.accepted.first?.sample.quote)
+        XCTAssertNil(fixture.observation.unavailability)
+        XCTAssertFalse(fixture.observation.hasObligation)
+    }
+
     /// A cancelled read lost its authority mid-flight; that is not a failure,
     /// and the obligation is read again at once.
     func test_aCancelledReadIsReadAgainWithoutSpendingTheRetry() {
@@ -1055,8 +1087,19 @@ private final class ObservationFixture {
         reads.filter { $0.start == .started }.count
     }
 
-    func sample(_ range: ClosedRange<Double>, at pageOffset: EPUBScrollOffset? = nil) -> EPUBProgressionReadOutcome {
-        .sample(EPUBProgressionSample(capability: capability, range: range, pageOffset: pageOffset))
+    func sample(
+        _ range: ClosedRange<Double>,
+        at pageOffset: EPUBScrollOffset? = nil,
+        quote: EPUBPositionQuote? = nil,
+        passageIncomplete: Bool = false
+    ) -> EPUBProgressionReadOutcome {
+        .sample(EPUBProgressionSample(
+            capability: capability,
+            range: range,
+            pageOffset: pageOffset,
+            quote: quote,
+            isPassageIncomplete: passageIncomplete
+        ))
     }
 
     /// Answers the `index`th started read, failing rather than trapping when

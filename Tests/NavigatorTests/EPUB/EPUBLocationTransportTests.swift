@@ -391,6 +391,33 @@ final class EPUBLocationTransportTests: XCTestCase {
         }
     }
 
+    /// `false` in place of a passage is a capture that ran out of its budget:
+    /// the geometry stands and the passage is unknown. `true` means nothing.
+    func test_aFalsePassageDecodesAsAnIncompleteCapture() {
+        let capability = EPUBSpreadFrameCapability()
+        var answer: [String: Any] = [
+            "capability": capability.id.uuidString,
+            "first": 0.25, "last": 0.5, "scrollX": 0, "scrollY": 0,
+            "passage": NSNumber(value: false),
+        ]
+
+        guard case let .sample(sample) = EPUBProgressionReadOutcome.decoding(answer, expecting: capability) else {
+            return XCTFail("An incomplete passage discarded the geometry")
+        }
+        XCTAssertEqual(sample.range, 0.25 ... 0.5)
+        XCTAssertNil(sample.quote)
+        XCTAssertTrue(sample.isPassageIncomplete)
+
+        answer["passage"] = ""
+        guard case let .sample(empty) = EPUBProgressionReadOutcome.decoding(answer, expecting: capability) else {
+            return XCTFail("An empty passage discarded the geometry")
+        }
+        XCTAssertFalse(empty.isPassageIncomplete, "An empty passage read as an incomplete capture")
+
+        answer["passage"] = NSNumber(value: true)
+        XCTAssertEqual(EPUBProgressionReadOutcome.decoding(answer, expecting: capability), .invalid)
+    }
+
     /// `readProgression` answers `null` when the document cannot measure or no
     /// longer holds the capability, and WebKit delivers that as `NSNull`. The
     /// fixed script never answers `undefined`, which the completion-handler API
