@@ -207,7 +207,8 @@ export function capturePassage(
     if (expired()) throw INCOMPLETE;
   } catch (error) {
     if (error !== INCOMPLETE) throw error;
-    text = "";
+    // Not "no text": the native side retries, and no later read may reuse it.
+    return false;
   }
   previous = { key, token };
   return text.trimEnd();
@@ -255,9 +256,8 @@ function findNearest(locator, suppression, expired) {
   let windowText = "";
   let best = null;
   let distance = Infinity;
-  const root = document.scrollingElement;
-  const target =
-    progression * (axis.useY ? root.scrollHeight : root.scrollWidth);
+  // Rank on the same page grid as the candidates: where the progression lands.
+  const { target } = axis;
   for (const { scalar, point } of renderedText(suppression, null, expired)) {
     points[offset % quote.length] = point;
     offset += scalar.length;

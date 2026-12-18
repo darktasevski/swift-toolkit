@@ -24,6 +24,9 @@ struct EPUBProgressionSample: Equatable, Sendable {
     /// identity: one range of one document is one sample.
     var pageOffset: EPUBScrollOffset?
     var quote: EPUBPositionQuote?
+    /// The page ran out of its capture budget, so `quote` is unknown rather
+    /// than absent.
+    var isPassageIncomplete = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.capability == rhs.capability && lhs.range == rhs.range && lhs.quote == rhs.quote
@@ -53,7 +56,8 @@ enum EPUBProgressionReadOutcome: Equatable, Sendable {
     /// A geometry sample has `capability`, `first`, `last`, `scrollX` and
     /// `scrollY`; the capability must be the expected one, both ends ordered,
     /// finite, non-Boolean numbers in 0...1, and the offset finite,
-    /// non-Boolean numbers. An empty passage means no text, null acknowledges reuse.
+    /// non-Boolean numbers. An empty passage means no text, `false` an
+    /// incomplete capture, and null acknowledges reuse.
     static func decoding(
         _ value: Any,
         expecting capability: EPUBSpreadFrameCapability,
@@ -77,10 +81,14 @@ enum EPUBProgressionReadOutcome: Equatable, Sendable {
             return .invalid
         }
         let quote: EPUBPositionQuote?
+        var isPassageIncomplete = false
         switch payload["passage"] {
         case let text as String:
             guard text.utf16.count <= 128 else { return .invalid }
             quote = EPUBPositionQuote(text)
+        case let flag as NSNumber where CFGetTypeID(flag) == CFBooleanGetTypeID() && !flag.boolValue:
+            quote = nil
+            isPassageIncomplete = true
         case is NSNull:
             guard let receipt, receipt.capability == capability else { return .invalid }
             quote = receipt.quote
@@ -93,7 +101,8 @@ enum EPUBProgressionReadOutcome: Equatable, Sendable {
             capability: capability,
             range: first ... last,
             pageOffset: EPUBScrollOffset(x: scrollX, y: scrollY),
-            quote: quote
+            quote: quote,
+            isPassageIncomplete: isPassageIncomplete
         ))
     }
 
@@ -185,7 +194,8 @@ struct EPUBAcceptedObservation: Equatable, Sendable {
 /// retained until a current sample discharges it. Authoritative invalidations
 /// (readiness, native motion, command admission) revoke the accepted sample;
 /// page hints only ask for a measurement, coalesced into one fixed 300 ms
-/// window. A returned transient failure gets one retry after 300 ms, within
+/// window. A returned transient failure, or a sample whose passage capture was
+/// incomplete, gets one retry after 300 ms, within
 /// 10,300 ms of the first attempt; after that, or after a read outlives its
 /// deadline or answers with invalid provenance, observation waits unavailable,
 /// with no read timer and ignoring hints: a failed read for any grant, an
@@ -552,6 +562,13 @@ final class EPUBLocationObservation {
             guard !trailsTheScrollView(sample) else {
                 answeredBehindTheScrollView = true
                 restartAfterStaleRead()
+                return
+            }
+            // A capture that missed its budget may fit a second time; a
+            // retried sample is accepted without its passage.
+            guard !sample.isPassageIncomplete || cycle.retryUsed else {
+                hasObligation = true
+                retryOrGiveUp()
                 return
             }
             accept(sample)
