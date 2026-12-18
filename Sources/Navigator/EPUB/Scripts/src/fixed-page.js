@@ -131,9 +131,9 @@ export function FixedPage(iframeId, pageType) {
     // For width fit, if content overflows vertically, align to top
     // For page fit, center the content vertically
     if (_fit === Fit.WIDTH && scaledHeight > _viewportSize.height) {
-      // Content overflows: align to top with safe area inset
-      // Override the CSS centering
-      _iframe.style.top = _safeAreaInsets.top + "px";
+      // Content overflows: align to top with safe area inset.
+      // CSS px are zoomed by `scale`, while the inset is in screen points.
+      _iframe.style.top = _safeAreaInsets.top / scale + "px";
       if (needsHorizontalCenter) {
         _iframe.style.transform = "translateX(-50%)";
       } else {

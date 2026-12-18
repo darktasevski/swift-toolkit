@@ -53,6 +53,32 @@ final class EPUBFixedPageAlignmentTests: XCTestCase {
         )
     }
 
+    func testOverflowingWidthFitPageStartsBelowTheTopInset() async throws {
+        let size = CGSize(width: 393, height: 852)
+        let insets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let link = Link(href: "tall.html", mediaType: .html)
+        let publication = Publication(
+            manifest: Manifest(metadata: Metadata(title: "Tall page", layout: .fixed), readingOrder: [link]),
+            container: SingleResourceContainer(resource: DataResource(string: page("width=600, height=1300")), at: link.url())
+        )
+        let model = EPUBNavigatorViewModel(
+            publication: publication,
+            readingOrder: [link],
+            config: .init(preferences: EPUBPreferences(fit: .width))
+        )
+        model.viewSizeWillChange(size)
+        let spread = EPUBFixedSpreadView(
+            viewModel: model,
+            spread: .single(EPUBSingleSpread(resource: EPUBSpreadResource(index: 0, link: link))),
+            scripts: [],
+            animatedLoad: false
+        )
+        let frames = try await hostedFrames(of: spread, size: size, insets: insets, selectors: ["iframe"])
+        let frame = try XCTUnwrap(frames.first)
+        XCTAssertGreaterThan(frame.height, size.height - insets.top - insets.bottom, "the page must overflow")
+        XCTAssertEqual(frame.minY, insets.top, accuracy: 1)
+    }
+
     private func page(_ viewport: String) -> String {
         #"<html><head><meta name="viewport" content="\#(viewport)"></head><body></body></html>"#
     }
@@ -63,6 +89,18 @@ final class EPUBFixedPageAlignmentTests: XCTestCase {
         insets: UIEdgeInsets,
         selectors: [String] = ["iframe"]
     ) async throws {
+        let frames = try await hostedFrames(of: spread, size: size, insets: insets, selectors: selectors)
+        for (selector, frame) in zip(selectors, frames) {
+            XCTAssertEqual(frame.midY, CGRect(origin: .zero, size: size).inset(by: insets).midY, accuracy: 1, selector)
+        }
+    }
+
+    private func hostedFrames(
+        of spread: EPUBFixedSpreadView,
+        size: CGSize,
+        insets: UIEdgeInsets,
+        selectors: [String]
+    ) async throws -> [CGRect] {
         let delegate = RecordingSpreadDelegate()
         delegate.contentInset = insets
         spread.delegate = delegate
@@ -77,6 +115,7 @@ final class EPUBFixedPageAlignmentTests: XCTestCase {
         spread.layoutIfNeeded()
         try await EPUBSpreadViewHosting.waitForReady(in: spread)
 
+        var frames: [CGRect] = []
         for selector in selectors {
             let result = try await spread.webView.callAsyncJavaScript(
                 "return document.querySelector(selector).getBoundingClientRect().toJSON()",
@@ -84,8 +123,8 @@ final class EPUBFixedPageAlignmentTests: XCTestCase {
                 in: nil,
                 contentWorld: .page
             )
-            let frame = try spread.convertRectToNavigatorSpace(XCTUnwrap(CGRect(json: result)))
-            XCTAssertEqual(frame.midY, spread.bounds.inset(by: insets).midY, accuracy: 1, selector)
+            try frames.append(spread.convertRectToNavigatorSpace(XCTUnwrap(CGRect(json: result))))
         }
+        return frames
     }
 }
