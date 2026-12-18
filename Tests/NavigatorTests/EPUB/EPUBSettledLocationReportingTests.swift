@@ -1793,6 +1793,18 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         XCTAssertEqual(offset, [0, 0])
     }
 
+    /// A saved-position search hands the page back between slices, so a
+    /// caller can cancel it there. The cancellation is not a miss, which the
+    /// spread would answer by landing on the saved progression.
+    func test_aSavedPositionSearchInvalidatedWhilePausedIsCancelled() async throws {
+        let page = try await openProgressionPage(.leftToRightPages)
+
+        let answer = try await page.invalidateASavedPositionSearch()
+
+        XCTAssertEqual(answer.first as? Bool, true, "Setup: the search ended before the invalidation")
+        XCTAssertEqual(answer.dropFirst().map { $0 as? String }, ["cancelled", "staleToken"])
+    }
+
     /// A locator navigation that does not tolerate late frames, as the
     /// navigator runs one, keeps ending its viewport wait at the first late
     /// frame: its miss releases only its writer, so it need not wait out its
@@ -3011,6 +3023,27 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         XCTAssertTrue(reader.spy.quotes == [EPUBPositionQuote("Next chapter.")])
     }
 
+    /// The search for the saved passage pauses for the page between slices;
+    /// the reopen must still wait for its answer rather than land on the stale
+    /// progression.
+    func test_aReopenLandsOnTheSavedPassageRatherThanItsStaleProgression() async throws {
+        let first = try await openReader(progression: 0.5)
+        let passage = try XCTUnwrap(first.passage)
+        let page = try await first.requireGeometry()
+        let pageWidth = page.innerWidth / page.scrollWidth
+        XCTAssertGreaterThan(page.firstProgression, 2 * pageWidth, "Setup: no earlier page to save")
+        first.window.isHidden = true
+
+        let reopened = try await openReader(
+            progression: page.firstProgression - 2 * pageWidth,
+            savedPositionQuote: passage
+        )
+
+        let landed = try await reopened.requireGeometry()
+        XCTAssertEqual(landed.firstProgression, page.firstProgression, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(reopened.spy.locations.last?.locations.progression), page.firstProgression, accuracy: 0.000001)
+    }
+
     func test_imageOnlyFixedPagePublishesNoPassage() async throws {
         let reader = try await openReader(at: Self.nextChapterHREF, layout: .fixed, minimumScreens: 0, imageOnly: true)
         XCTAssertTrue(reader.spy.locations.last?.href.isEquivalentTo(Self.nextChapterHREF.anyURL) == true)
@@ -3185,7 +3218,8 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         positioned: Bool = false,
         preferences: EPUBPreferences = EPUBPreferences(),
         holdingCommandWorldFrames: Bool = false,
-        imageOnly: Bool = false
+        imageOnly: Bool = false,
+        savedPositionQuote: EPUBPositionQuote? = nil
     ) async throws -> Reader {
         let initialLocation = Locator(
             href: href.anyURL,
@@ -3195,7 +3229,8 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         let navigator = try EPUBNavigatorViewController(
             publication: makePublication(layout: layout, tableOfContents: tableOfContents, positioned: positioned, imageOnly: imageOnly),
             initialLocation: initialLocation,
-            config: EPUBNavigatorViewController.Configuration(preferences: preferences)
+            config: EPUBNavigatorViewController.Configuration(preferences: preferences),
+            savedPositionQuote: savedPositionQuote
         )
         let spy = LocationReportSpy()
         spy.holdsCommandWorldFrames = holdingCommandWorldFrames
@@ -4424,6 +4459,45 @@ private final class ProgressionPage {
             contentWorld: EPUBLocatorCommandBridge.contentWorld
         )
         return try XCTUnwrap(value as? [String], "Setup: the superseding jump's answer was unreadable")
+    }
+
+    /// Fills the document with a long text, starts a saved-position navigation
+    /// to a passage at its end, and invalidates it once its search has handed
+    /// the page back. Answers whether the invalidation found it in flight, then
+    /// the navigation's `[outcome, reasonCode]`.
+    func invalidateASavedPositionSearch() async throws -> [Any] {
+        let value = try await webView.callAsyncJavaScript(
+            """
+            document.body.insertAdjacentHTML(
+                "beforeend",
+                Array.from({ length: 5000 }, (_, i) => `<p>Paragraph ${i} of a chapter long enough to search in slices.</p>`).join("")
+            );
+            const token = {
+                webViewInstanceID: "settled-location-test",
+                documentEpoch: 0,
+                operationKind: "navigation",
+                sequence: 1,
+                budgetMilliseconds: 10000,
+            };
+            const payload = JSON.stringify({
+                href: "chapter.xhtml",
+                locations: { progression: 0 },
+                text: { highlight: "Paragraph 4999 of a chapter" },
+            });
+            const navigation = readerLocatorCommands.execute(
+                { kind: "navigateLocator", payload, animated: false, toleratesLateFrames: true, savedPosition: true },
+                token
+            );
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const invalidated = readerLocatorCommands.invalidate(token).invalidated;
+            const result = await navigation;
+            return [invalidated, result.outcome, result.reasonCode];
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: EPUBLocatorCommandBridge.contentWorld
+        )
+        return try XCTUnwrap(value as? [Any], "Setup: the navigation's answer was unreadable")
     }
 
     /// Runs an instant navigation to the document's only element straight

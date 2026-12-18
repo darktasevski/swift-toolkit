@@ -21,6 +21,7 @@ function reader(
   entries,
   { paginated = false, page = 100, pages = 1, now = () => 0 } = {}
 ) {
+  const mutations = [];
   const nodes = entries.map((entry, index) => {
     const { text, left = 0 } =
       typeof entry === "string" ? { text: entry } : entry;
@@ -82,7 +83,7 @@ function reader(
     MutationObserver: class {
       observe() {}
       takeRecords() {
-        return [];
+        return mutations.splice(0);
       }
     },
     addEventListener() {},
@@ -97,19 +98,26 @@ function reader(
   return {
     capture: (verify = () => true, status = visible, receipt = null) =>
       api.capturePassage("frame", receipt, "receipt", status, verify),
-    find: (highlight, status = visible, progression = 0) =>
+    find: (
+      highlight,
+      status = visible,
+      progression = 0,
+      { expired = () => false, pause = async () => {} } = {}
+    ) =>
       api.nearestPassage(
         { text: { highlight }, locations: { progression } },
         status,
-        () => false
+        expired,
+        pause
       ),
+    mutate: () => mutations.push({}),
   };
 }
 
-test("an oversized cluster invalidates the whole capture and search", () => {
+test("an oversized cluster invalidates the whole capture and search", async () => {
   const book = reader(["start ", "a" + "\u0301".repeat(4096)]);
   assert.equal(book.capture(), false);
-  assert.equal(book.find("start"), null);
+  assert.equal(await book.find("start"), null);
 });
 
 test("a covered prefix has a finite caret probe budget even on a stopped clock", () => {
@@ -122,26 +130,26 @@ test("a covered prefix has a finite caret probe budget even on a stopped clock",
   assert.equal(probes, 128);
 });
 
-test("an exact start inside a grapheme keeps the second block's DOM point", () => {
+test("an exact start inside a grapheme keeps the second block's DOM point", async () => {
   const book = reader(["🇷", "🇸 rest"]);
   const passage = book.capture((range) => range.node.index === 1);
   assert.equal(passage, "🇸 rest");
-  assert.equal(book.find(passage).range.node.index, 1);
+  assert.equal((await book.find(passage)).range.node.index, 1);
 });
 
-test("unknown visibility cannot promote a different occurrence", () => {
+test("unknown visibility cannot promote a different occurrence", async () => {
   const book = reader(["echo ", "echo"]);
   const unknown = (node) => (node.index ? "visible" : "unverifiable");
-  assert.equal(book.find("echo", unknown), null);
+  assert.equal(await book.find("echo", unknown), null);
   assert.equal(
     book.capture(() => true, unknown),
     false
   );
   const hidden = (node) => (node.index ? "visible" : "suppressed");
-  assert.equal(book.find("echo", hidden).range.node.index, 1);
+  assert.equal((await book.find("echo", hidden)).range.node.index, 1);
 });
 
-test("a paginated search ranks occurrences against the page the progression lands on", () => {
+test("a paginated search ranks occurrences against the page the progression lands on", async () => {
   const book = reader(
     [
       { text: "echo ", left: 200 },
@@ -150,7 +158,56 @@ test("a paginated search ranks occurrences against the page the progression land
     { paginated: true, pages: 10 }
   );
   // 0.27 lands on the page starting at 200, nearer the next page's start.
-  assert.equal(book.find("echo", undefined, 0.27).range.node.index, 0);
+  assert.equal((await book.find("echo", undefined, 0.27)).range.node.index, 0);
+});
+
+// Every clock read moves time one millisecond, so a long search crosses slices.
+function ticking() {
+  let time = 0;
+  return () => (time += 1);
+}
+
+function longBook(now) {
+  const filler = Array.from({ length: 200 }, (_, index) => `line ${index} `);
+  return reader([...filler, { text: "echo", left: 300 }], {
+    paginated: true,
+    pages: 10,
+    now,
+  });
+}
+
+test("a long search hands the page back between slices and still finds the occurrence", async () => {
+  const book = longBook(ticking());
+  let pauses = 0;
+  const found = await book.find("echo", undefined, 0.3, {
+    pause: async () => {
+      pauses += 1;
+    },
+  });
+  assert.ok(pauses > 1);
+  assert.equal(found.range.node.index, 200);
+});
+
+test("one long text node is searched in slices too", async () => {
+  const book = reader(["word ".repeat(2000) + "echo"], { now: ticking() });
+  let pauses = 0;
+  const found = await book.find("echo", undefined, 0, {
+    pause: async () => {
+      pauses += 1;
+    },
+  });
+  assert.ok(pauses > 1);
+  assert.equal(found.range.node.index, 0);
+});
+
+test("a layout change while the search is paused abandons it", async () => {
+  const book = longBook(ticking());
+  assert.equal(
+    await book.find("echo", undefined, 0.3, {
+      pause: async () => book.mutate(),
+    }),
+    null
+  );
 });
 
 test("a capture that runs out of time is incomplete and never reused", () => {
