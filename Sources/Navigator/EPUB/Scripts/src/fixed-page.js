@@ -131,19 +131,20 @@ export function FixedPage(iframeId, pageType) {
     // For width fit, if content overflows vertically, align to top
     // For page fit, center the content vertically
     if (_fit === Fit.WIDTH && scaledHeight > _viewportSize.height) {
-      // Content overflows: align to top with safe area inset
-      // Override the CSS centering
-      _iframe.style.top = _safeAreaInsets.top + "px";
+      // Content overflows: align to top with safe area inset.
+      // CSS px are zoomed by `scale`, while the inset is in screen points.
+      _iframe.style.top = _safeAreaInsets.top / scale + "px";
       if (needsHorizontalCenter) {
         _iframe.style.transform = "translateX(-50%)";
       } else {
         _iframe.style.transform = "none";
       }
     } else {
-      // Content fits or is page fit: center vertically
-      // Keep the CSS centering but adjust for safe area insets
-      var verticalOffset = _safeAreaInsets.top - _safeAreaInsets.bottom;
-      _iframe.style.top = "calc(50% + " + verticalOffset + "px)";
+      // Facing pages share a viewport even when their individual scales differ.
+      var fullHeight =
+        _safeAreaInsets.top + _viewportSize.height + _safeAreaInsets.bottom;
+      var centerY = _safeAreaInsets.top + _viewportSize.height / 2;
+      _iframe.style.top = (100 * centerY) / fullHeight + "%";
       if (needsHorizontalCenter) {
         _iframe.style.transform = "translate(-50%, -50%)";
       } else {

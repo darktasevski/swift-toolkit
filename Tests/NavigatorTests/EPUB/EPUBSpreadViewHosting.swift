@@ -246,9 +246,10 @@ enum EPUBSpreadViewHosting {
     }
 }
 
-/// Records the link reports a spread view hands its delegate; everything else is ignored.
+/// Records link reports and supplies content insets for hosted spreads.
 @MainActor
 final class RecordingSpreadDelegate: @preconcurrency EPUBSpreadViewDelegate {
+    var contentInset: UIEdgeInsets = .zero
     private(set) var externalURLs: [URL] = []
     private(set) var internalLinks: [String] = []
 
@@ -261,7 +262,7 @@ final class RecordingSpreadDelegate: @preconcurrency EPUBSpreadViewDelegate {
     }
 
     func spreadViewContentInset(_ spreadView: EPUBSpreadView) -> UIEdgeInsets {
-        .zero
+        contentInset
     }
 
     func spreadViewDidLoad(_ spreadView: EPUBSpreadView) async {}
