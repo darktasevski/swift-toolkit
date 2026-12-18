@@ -3129,6 +3129,39 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         try await assertLeadingCaret(reader)
     }
 
+    /// Measuring every text node before the page outruns the capture's
+    /// budget deep in a very large resource, so the capture finds the page
+    /// with a few layout reads and still starts at the leading caret.
+    func test_aCaptureDeepInAVeryLargeResourceFindsThePageWithoutMeasuringWhatPrecedesIt() async throws {
+        let reader = try await openReader(progression: 0.9, paragraphs: 20000)
+        let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        let initial = try XCTUnwrap(reader.passage)
+        _ = try await spread.webView.callAsyncJavaScript(
+            """
+            globalThis.layoutReads = 0;
+            for (const type of [Range, Element]) {
+              const read = type.prototype.getClientRects;
+              type.prototype.getClientRects = function () {
+                globalThis.layoutReads += 1;
+                return read.call(this);
+              };
+            }
+            """,
+            arguments: [:], in: nil, contentWorld: EPUBLocatorCommandBridge.contentWorld
+        )
+        let before = try await reader.requireGeometry()
+        spread.scrollView.contentOffset.x += spread.scrollView.bounds.width
+        _ = try await reader.waitForOffset(differentFrom: before)
+        try await reader.waitFor("the next page's passage") { reader.passage.map { $0 != initial } ?? false }
+        let reads = try await spread.webView.callAsyncJavaScript(
+            "return globalThis.layoutReads;",
+            arguments: [:], in: nil, contentWorld: EPUBLocatorCommandBridge.contentWorld
+        ) as? Int
+        // About 18,000 paragraphs precede the page.
+        XCTAssertLessThan(try XCTUnwrap(reads), 1000)
+        try await assertLeadingCaret(reader)
+    }
+
     private func assertLeadingCaret(_ reader: Reader) async throws {
         let spread = try XCTUnwrap(reader.currentSpread)
         let value = try XCTUnwrap(reader.passage)
@@ -3219,7 +3252,8 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         preferences: EPUBPreferences = EPUBPreferences(),
         holdingCommandWorldFrames: Bool = false,
         imageOnly: Bool = false,
-        savedPositionQuote: EPUBPositionQuote? = nil
+        savedPositionQuote: EPUBPositionQuote? = nil,
+        paragraphs: Int = 160
     ) async throws -> Reader {
         let initialLocation = Locator(
             href: href.anyURL,
@@ -3227,7 +3261,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
             locations: Locator.Locations(progression: progression)
         )
         let navigator = try EPUBNavigatorViewController(
-            publication: makePublication(layout: layout, tableOfContents: tableOfContents, positioned: positioned, imageOnly: imageOnly),
+            publication: makePublication(layout: layout, tableOfContents: tableOfContents, positioned: positioned, imageOnly: imageOnly, paragraphs: paragraphs),
             initialLocation: initialLocation,
             config: EPUBNavigatorViewController.Configuration(preferences: preferences),
             savedPositionQuote: savedPositionQuote
@@ -3374,9 +3408,10 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         layout: ReadiumShared.Layout = .reflowable,
         tableOfContents: HeldTableOfContents? = nil,
         positioned: Bool = false,
-        imageOnly: Bool = false
+        imageOnly: Bool = false,
+        paragraphs count: Int = 160
     ) -> Publication {
-        let paragraphs = (1 ... 160)
+        let paragraphs = (1 ... count)
             .map { "<p>Synthetic paragraph \($0). The quick brown fox jumps over the lazy dog, again and again, to fill the page.</p>" }
             .joined()
         let longChapter = "<!doctype html><html><head><title>Long</title></head><body>\(paragraphs)</body></html>"

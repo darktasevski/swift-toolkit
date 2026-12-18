@@ -15,25 +15,70 @@ function compile(path) {
 const progressionCode = compile("../src/progression");
 const code = compile("../src/position-quote");
 
-// A node is its text, or `{ text, left }` to place it on a page. Paginated
-// documents are `pages` viewports of `page` points laid side by side.
+// A node is its text, or `{ text, left, top }` to place it in the viewport.
+// Paginated documents are `pages` viewports of `page` points laid side by
+// side. Each layout read costs `measureMs` on the clock. The text nodes are
+// the body's children, or with `section` the first `section` of them (all
+// when `true`) are the children of its first element, whose boxes are its
+// text's and `sectionBox`.
 function reader(
   entries,
-  { paginated = false, page = 100, pages = 1, now = () => 0 } = {}
+  {
+    paginated = false,
+    page = 100,
+    pages = 1,
+    now = () => 0,
+    direction = "ltr",
+    measureMs = 0,
+    section = false,
+    sectionBox = null,
+  } = {}
 ) {
   const mutations = [];
+  let measurements = 0;
   const nodes = entries.map((entry, index) => {
-    const { text, left = 0 } =
-      typeof entry === "string" ? { text: entry } : entry;
+    const {
+      text,
+      left = 0,
+      top = 0,
+    } = typeof entry === "string" ? { text: entry } : entry;
     return {
+      nodeType: 3,
       index,
       left,
+      top,
       length: text.length,
       substringData: (start, size) => text.slice(start, start + size),
     };
   });
+  const box = ({ left = 0, top = 0 } = {}) => ({
+    width: 1,
+    height: 1,
+    top,
+    left,
+    right: left + 1,
+    bottom: top + 1,
+  });
+  const element = (childNodes, extra = []) => ({
+    nodeType: 1,
+    childNodes,
+    firstChild: childNodes[0],
+    matches: () => false,
+    getClientRects() {
+      measurements += 1;
+      return [...childNodes.map(box), ...extra.map(box)];
+    },
+  });
+  const wrapped = section === true ? nodes.length : section || 0;
   const document = {
-    body: {},
+    body: element(
+      wrapped
+        ? [
+            element(nodes.slice(0, wrapped), sectionBox ? [sectionBox] : []),
+            ...nodes.slice(wrapped),
+          ]
+        : nodes
+    ),
     documentElement: {
       style: {
         getPropertyValue: () =>
@@ -48,21 +93,32 @@ function reader(
     },
     addEventListener() {},
     createTreeWalker() {
-      const it = nodes.values();
-      return { nextNode: () => it.next().value };
+      let index = -1;
+      let current = document.body;
+      return {
+        get currentNode() {
+          return current;
+        },
+        // Every element here starts before the first text node.
+        set currentNode(node) {
+          current = node;
+          index = node.nodeType === 3 ? node.index : -1;
+        },
+        nextNode: () => (current = nodes[++index]),
+      };
     },
     createRange() {
       return {
-        selectNodeContents() {},
+        selectNodeContents(node) {
+          this.node = node;
+        },
         setStart(node) {
           this.node = node;
         },
         setEnd() {},
         getClientRects() {
-          const left = this.node?.left ?? 0;
-          return [
-            { width: 1, height: 1, top: 0, left, right: left + 1, bottom: 1 },
-          ];
+          measurements += 1;
+          return [box(this.node)];
         },
       };
     },
@@ -72,14 +128,15 @@ function reader(
     document,
     getComputedStyle: () => ({
       writingMode: "horizontal-tb",
-      direction: "ltr",
+      direction,
     }),
-    performance: { now },
+    performance: { now: () => now() + measurements * measureMs },
     scrollX: 0,
     scrollY: 0,
     innerWidth: page,
     innerHeight: 100,
     NodeFilter: {},
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, CDATA_SECTION_NODE: 4 },
     MutationObserver: class {
       observe() {}
       takeRecords() {
@@ -227,4 +284,66 @@ test("a capture that runs out of time is incomplete and never reused", () => {
     book.capture(() => true, undefined, "receipt"),
     null
   );
+});
+
+// 20,000 nodes, ten to a viewport, with the reader on the 1,800th: `place`
+// puts a node `pages` viewports along the reading axis from the current one.
+function deepBook(place, options) {
+  const entries = Array.from({ length: 20000 }, (_, index) => ({
+    text: `n${index} `,
+    ...place(Math.floor(index / 10) - 1800, index),
+  }));
+  // A measurement per node before the page would spend 180 ms.
+  return reader(entries, { measureMs: 0.01, ...options });
+}
+
+function passageFrom(index) {
+  let text = "";
+  for (let next = index; text.length < 128; next += 1) text += `n${next} `;
+  return text.slice(0, 128).trimEnd();
+}
+
+test("a paginated capture deep in a long resource starts on the page within its budget", () => {
+  const book = deepBook((pages) => ({ left: pages * 100 }), {
+    paginated: true,
+  });
+  assert.equal(book.capture(), passageFrom(18000));
+});
+
+test("a right-to-left capture deep in a long resource starts on the page within its budget", () => {
+  const book = deepBook((pages) => ({ left: -pages * 100 }), {
+    paginated: true,
+    direction: "rtl",
+  });
+  assert.equal(book.capture(), passageFrom(18000));
+});
+
+test("a capture deep in a resource wrapped in one section starts on the page within its budget", () => {
+  const book = deepBook((pages) => ({ left: pages * 100 }), {
+    paginated: true,
+    section: true,
+  });
+  assert.equal(book.capture(), passageFrom(18000));
+});
+
+test("text after a section whose box reaches the page but whose text ends before it leads the capture", () => {
+  const book = deepBook((pages) => ({ left: pages * 100 }), {
+    paginated: true,
+    section: 17990,
+    sectionBox: { left: 0 },
+  });
+  assert.equal(book.capture(), passageFrom(18000));
+});
+
+test("a scrolling capture deep in a long resource starts on the screen within its budget", () => {
+  const book = deepBook((pages) => ({ top: pages * 100 }));
+  assert.equal(book.capture(), passageFrom(18000));
+});
+
+test("text drawn on the page from within the previous one still leads the capture", () => {
+  const book = deepBook(
+    (pages, index) => ({ left: index === 17995 ? 50 : pages * 100 }),
+    { paginated: true }
+  );
+  assert.equal(book.capture(), passageFrom(17995));
 });
