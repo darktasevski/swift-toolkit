@@ -156,9 +156,16 @@ private final class RecordingSchemeTask: NSObject, WKURLSchemeTask {
     }
 
     func didReceive(_: URLResponse) {}
+
     func didReceive(_: Data) {}
-    func didFinish() { finished = true }
-    func didFailWithError(_: any Error) { failed = true }
+
+    func didFinish() {
+        finished = true
+    }
+
+    func didFailWithError(_: any Error) {
+        failed = true
+    }
 }
 
 @MainActor
