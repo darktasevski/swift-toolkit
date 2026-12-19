@@ -142,9 +142,10 @@ final class EPUBSpreadReadiness {
     /// In registration order, so scripts held by one generation reach the page
     /// in the order they were issued.
     private var waiters: [Waiter] = []
-    /// Command waiters resumed `.ready` whose tasks have not run yet. A caller
-    /// finding the spread ready queues behind them instead of overtaking.
-    private var admittedCommandWaitersInFlight = 0
+    /// True from handing `.ready` to a command waiter until its task runs.
+    /// Resumed tasks reach the main actor in no fixed order, so one is admitted
+    /// at a time, and a caller finding the spread ready queues behind it.
+    private var isCommandAdmissionInFlight = false
 
     init(clock: EPUBMonotonicClock = .continuous) {
         self.clock = clock
@@ -516,10 +517,8 @@ final class EPUBSpreadReadiness {
             }
         }
         if case .ready = outcome {
-            admittedCommandWaitersInFlight -= 1
-            if admittedCommandWaitersInFlight == 0 {
-                resumeEligibleWaiters()
-            }
+            isCommandAdmissionInFlight = false
+            resumeEligibleWaiters()
         }
         return outcome
     }
@@ -529,19 +528,18 @@ final class EPUBSpreadReadiness {
         generation: Generation
     ) -> WaitOutcome? {
         let outcome = immediateOutcome(for: target, generation: generation)
-        if case .ready = outcome, admittedCommandWaitersInFlight > 0 {
+        if case .ready = outcome, isCommandAdmissionInFlight {
             return nil
         }
         return outcome
     }
 
-    /// Every `.ready` handed to a suspended waiter is counted until its task runs.
     private func resume(
         _ continuation: CheckedContinuation<WaitOutcome, Never>,
         with outcome: WaitOutcome
     ) {
         if case .ready = outcome {
-            admittedCommandWaitersInFlight += 1
+            isCommandAdmissionInFlight = true
         }
         continuation.resume(returning: outcome)
     }
@@ -581,18 +579,14 @@ final class EPUBSpreadReadiness {
 
     private func resumeEligibleWaiters() {
         var remaining: [Waiter] = []
-        var resumptions: [(Waiter, WaitOutcome)] = []
         for waiter in waiters {
-            if let outcome = immediateOutcome(for: waiter.target, generation: waiter.generation) {
-                resumptions.append((waiter, outcome))
+            if let outcome = admissibleOutcome(for: waiter.target, generation: waiter.generation) {
+                resume(waiter.continuation, with: outcome)
             } else {
                 remaining.append(waiter)
             }
         }
         waiters = remaining
-        for (waiter, outcome) in resumptions {
-            resume(waiter.continuation, with: outcome)
-        }
     }
 
     private func drainWaiters(with outcome: WaitOutcome) {
