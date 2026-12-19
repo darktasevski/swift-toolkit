@@ -424,7 +424,8 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     /// Not `private`: read from EPUBNavigatorViewController+Selection.swift.
     private(set) var positionsByReadingOrder: [[Locator]] = []
 
-    private let viewModel: EPUBNavigatorViewModel
+    // Not private: `EPUBNavigatorViewController+Close.swift` closes its server.
+    let viewModel: EPUBNavigatorViewModel
     public var publication: Publication {
         viewModel.publication
     }

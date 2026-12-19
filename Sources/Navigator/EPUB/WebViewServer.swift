@@ -115,6 +115,23 @@ import WebKit
     /// Oldest entries are evicted when the cache exceeds its capacity.
     private var resourceCache = BoundedResourceCache()
 
+    /// Every request still being served, including one the web view stopped:
+    /// a stopped request leaves `activeTasks` while its read is still running.
+    private var servingTasks: [UUID: Task<Void, Never>] = [:]
+
+    private var isClosed = false
+
+    /// Permanently stops serving. Returns once no request is being served and
+    /// no served resource is retained, so nothing here still reads the
+    /// publication. Later requests fail.
+    func close() async {
+        isClosed = true
+        while let task = servingTasks.first?.value {
+            await task.value
+        }
+        resourceCache = BoundedResourceCache()
+    }
+
     /// Removes cached resources matching the given predicate, forcing them to
     /// be re-served on the next request.
     func clearResourceCache(where predicate: (RelativeURL, MediaType) -> Bool) {
@@ -124,11 +141,19 @@ import WebKit
     // MARK: - WKURLSchemeHandler
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        guard !isClosed else {
+            urlSchemeTask.didFailWithError(URLError(.resourceUnavailable))
+            return
+        }
         let taskID = ObjectIdentifier(urlSchemeTask)
-        activeTasks[taskID] = Task {
+        let servingID = UUID()
+        let task = Task {
             await serve(urlSchemeTask)
             _ = activeTasks.removeValue(forKey: taskID)
+            servingTasks[servingID] = nil
         }
+        activeTasks[taskID] = task
+        servingTasks[servingID] = task
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {

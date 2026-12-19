@@ -504,7 +504,39 @@ open class PDFNavigatorViewController:
         return true
     }
 
+    private var isClosed = false
+    private var documentOpensInFlight = 0
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Permanently stops the navigator reading its publication, whether or
+    /// not it is still on screen. Returns once it holds no document and no
+    /// document is being opened; a later navigation loads nothing.
+    ///
+    /// `Publication.close()` does not do this: PDFKit opens the file itself,
+    /// and the document on screen can read it again.
+    public func close() async {
+        isClosed = true
+        resetTask = nil
+        if documentOpensInFlight > 0 {
+            await withCheckedContinuation { closeWaiters.append($0) }
+        }
+        pdfView?.document = nil
+        currentResourceIndex = nil
+        await publication.pdfDocumentService?.removeCachedDocuments()
+    }
+
+    private func documentOpenEnded() {
+        documentOpensInFlight -= 1
+        guard documentOpensInFlight == 0 else { return }
+        let waiters = closeWaiters
+        closeWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
     private func openDocument<HREF: URLConvertible>(at href: HREF) async -> PDFKit.PDFDocument? {
+        guard !isClosed else { return nil }
+        documentOpensInFlight += 1
+        defer { documentOpenEnded() }
         let service = publication.pdfDocumentService
 
         if let cached = await service?.cachedDocument(at: href) as? PDFKitDocumentProviding {
@@ -518,6 +550,7 @@ open class PDFNavigatorViewController:
         else {
             return nil
         }
+        guard !isClosed else { return nil }
 
         await service?.setCachedDocument(opened, at: href)
 
