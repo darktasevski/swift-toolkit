@@ -132,6 +132,20 @@ import WebKit
         resourceCache = BoundedResourceCache()
     }
 
+    /// Runs a read of the publication that no web-view request carries. A
+    /// closed server runs nothing, and `close()` waits for a read under way.
+    func whileOpen<T>(_ read: @MainActor () async -> T?) async -> T? {
+        guard !isClosed else { return nil }
+        let id = UUID()
+        let (ended, end) = AsyncStream<Never>.makeStream()
+        servingTasks[id] = Task { for await _ in ended {} }
+        defer {
+            servingTasks[id] = nil
+            end.finish()
+        }
+        return await read()
+    }
+
     /// Removes cached resources matching the given predicate, forcing them to
     /// be re-served on the next request.
     func clearResourceCache(where predicate: (RelativeURL, MediaType) -> Bool) {
