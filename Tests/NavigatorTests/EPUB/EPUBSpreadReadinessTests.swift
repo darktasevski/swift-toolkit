@@ -970,28 +970,67 @@ final class EPUBSpreadReadinessTests: XCTestCase {
 
     /// Scripts held by one render generation reach the page in the order they were issued.
     func testCommandWaitersResumeInRegistrationOrder() async throws {
+        // Tasks resumed together return to the main actor in no fixed order, so
+        // a single round can come out in order by luck.
+        for round in 0 ..< 50 {
+            let readiness = EPUBSpreadReadiness()
+            let generation = readiness.beginLoading()
+            let capability = EPUBSpreadFrameCapability(id: UUID())
+            let initialization = try XCTUnwrap(
+                readiness.beginInitialization(for: generation, frameCapability: capability)
+            )
+            let admissions = AdmissionRecorder()
+            var started = 0
+            var waiters: [Task<Void, Never>] = []
+            for index in 0 ..< 8 {
+                waiters.append(Task { @MainActor in
+                    started += 1
+                    _ = await readiness.waitForCommandReadiness(for: generation)
+                    admissions.record("waiter \(index)")
+                })
+                await waitUntil { started == index + 1 }
+            }
+
+            readiness.finishInitialization(initialization, outcome: .succeeded)
+            for waiter in waiters {
+                await waiter.value
+            }
+
+            XCTAssertEqual(
+                admissions.events,
+                (0 ..< 8).map { "waiter \($0)" },
+                "round \(round)"
+            )
+        }
+    }
+
+    /// One command waiter is admitted at a time, so a waiter still queued when
+    /// the document is replaced is invalidated, not admitted to the generation
+    /// that ended.
+    func testReplacementLoadInvalidatesAWaiterQueuedBehindTheAdmittedOne() async throws {
         let readiness = EPUBSpreadReadiness()
         let generation = readiness.beginLoading()
         let capability = EPUBSpreadFrameCapability(id: UUID())
         let initialization = try XCTUnwrap(
             readiness.beginInitialization(for: generation, frameCapability: capability)
         )
-        let admissions = AdmissionRecorder()
-        var waiters: [Task<Void, Never>] = []
-        for index in 0 ..< 8 {
+        var started = 0
+        var waiters: [Task<EPUBSpreadReadiness.WaitOutcome, Never>] = []
+        for index in 0 ..< 2 {
             waiters.append(Task { @MainActor in
-                _ = await readiness.waitForCommandReadiness(for: generation)
-                admissions.record("waiter \(index)")
+                started += 1
+                return await readiness.waitForCommandReadiness(for: generation)
             })
-            await Task.yield()
+            await waitUntil { started == index + 1 }
         }
 
         readiness.finishInitialization(initialization, outcome: .succeeded)
-        for waiter in waiters {
-            await waiter.value
-        }
+        readiness.beginLoading()
 
-        XCTAssertEqual(admissions.events, (0 ..< 8).map { "waiter \($0)" })
+        let admitted = await waiters[0].value
+        let queued = await waiters[1].value
+        XCTAssertEqual(admitted, .ready(generation: generation, frameCapability: capability))
+        XCTAssertEqual(queued, .invalidated)
     }
 
     /// A caller arriving once readiness publishes runs after the waiters it released.
