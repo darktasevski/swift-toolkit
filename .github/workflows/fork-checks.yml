@@ -1,0 +1,88 @@
+name: Fork Checks
+
+# The fork's own CI. Upstream's checks.yml is disabled in this repository's Actions
+# settings rather than edited, so upstream merges never conflict on it. Its
+# Playground, podspec and Integration jobs check how upstream distributes the
+# toolkit, which this fork does not do.
+
+on:
+  push:
+    branches: [ fork-extensions ]
+  # ready_for_review: the jobs skip drafts, and marking a PR ready is not a default
+  # pull_request activity type.
+  pull_request:
+    branches: [ fork-extensions ]
+    types: [ opened, synchronize, reopened, ready_for_review ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  platform: ${{ 'iOS Simulator' }}
+  device: ${{ 'iPhone 17 Pro' }}
+  # The fork uses Swift 6.2 language features (isolated deinit) that Xcode 16 rejects.
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  test:
+    name: Build and Test
+    runs-on: macos-26
+    timeout-minutes: 45
+    if: ${{ !github.event.pull_request.draft }}
+    env:
+      scheme: ${{ 'Readium-Package' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          brew install xcodegen xcbeautify
+          # Preload the simulator list for xcodebuild; the build is flaky without it.
+          xcrun simctl list
+      - name: Build
+        run: |
+          set -eo pipefail
+          xcodebuild build-for-testing -scheme "$scheme" -destination "platform=$platform,name=$device" | xcbeautify --renderer github-actions
+      - name: Test
+        run: |
+          set -eo pipefail
+          xcodebuild test-without-building -scheme "$scheme" -destination "platform=$platform,name=$device" | xcbeautify --renderer github-actions
+
+  lint:
+    name: Lint
+    runs-on: macos-26
+    timeout-minutes: 20
+    if: ${{ !github.event.pull_request.draft }}
+    env:
+      scripts: ${{ 'Sources/Navigator/EPUB/Scripts' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check test runner behavior
+        run: scripts/test-test.sh
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: Sources/Navigator/EPUB/Scripts/package.json
+          run_install: false
+      - name: Setup cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'pnpm'
+          cache-dependency-path: Sources/Navigator/EPUB/Scripts/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm --dir "$scripts" install --frozen-lockfile
+      - name: Lint
+        run: pnpm --dir "$scripts" run lint
+      - name: Check formatting
+        run: pnpm --dir "$scripts" run checkformat
+      - name: Test EPUB input gestures
+        run: pnpm --dir "$scripts" test
+      - name: Check if bundled scripts are up-to-date
+        run: |
+          make scripts
+          git diff --exit-code --name-only Sources/Navigator/EPUB/Assets/Static/scripts/*.js
+      - name: Lint Swift formatting
+        run: make lint-format
