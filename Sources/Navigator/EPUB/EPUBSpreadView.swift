@@ -134,11 +134,6 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         readiness.isCommandReady
     }
 
-    /// The sources the publication's policy allows a stylesheet, for the page's stylesheet waits.
-    var publicationStylesheetSources: [String] {
-        EPUBPublicationContentSecurityPolicy.stylesheetSources(scheme: viewModel.server.scheme)
-    }
-
     /// This spread's sole authority for the length of a stabilization budget.
     ///
     /// Injected so a caller can widen it or count its mints. A test driving a

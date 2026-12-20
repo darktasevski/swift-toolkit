@@ -373,7 +373,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             ) { [webView, publicationStylesheetSources] in
                 try await webView.callAsyncJavaScript(
                     "readium.initAnchorTracking(anchorIds, stylesheetSources);",
-                    arguments: ["anchorIds": anchorIds, "stylesheetSources": publicationStylesheetSources],
+                    arguments: ["anchorIds": anchorIds, "stylesheetSources": Self.stylesheetSourcesArgument(publicationStylesheetSources)],
                     in: nil,
                     contentWorld: .page
                 )
@@ -444,6 +444,9 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     // A stylesheet the publication's Content-Security-Policy refuses never gets a
                     // sheet, yet its load is over.
                     const policyRefuses = link => {
+                        if (stylesheetSources === null) {
+                            return false;
+                        }
                         try {
                             return !stylesheetSources.includes(new URL(link.href).protocol);
                         } catch {
@@ -494,7 +497,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     """,
                     arguments: [
                         "deadlineMilliseconds": remainingMilliseconds,
-                        "stylesheetSources": publicationStylesheetSources,
+                        "stylesheetSources": Self.stylesheetSourcesArgument(publicationStylesheetSources),
                     ],
                     in: nil,
                     contentWorld: .page

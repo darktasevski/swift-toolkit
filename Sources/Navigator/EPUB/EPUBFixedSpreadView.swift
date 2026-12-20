@@ -272,6 +272,9 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     // A stylesheet the publication's Content-Security-Policy refuses never gets a
                     // sheet, yet its load is over.
                     const policyRefuses = link => {
+                        if (stylesheetSources === null) {
+                            return false;
+                        }
                         try {
                             return !stylesheetSources.includes(new URL(link.href).protocol);
                         } catch {
@@ -340,7 +343,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     """,
                     arguments: [
                         "deadlineMilliseconds": remainingMilliseconds,
-                        "stylesheetSources": publicationStylesheetSources,
+                        "stylesheetSources": Self.stylesheetSourcesArgument(publicationStylesheetSources),
                     ],
                     in: nil,
                     contentWorld: .page

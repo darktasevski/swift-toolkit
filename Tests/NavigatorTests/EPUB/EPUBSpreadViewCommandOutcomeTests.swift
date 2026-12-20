@@ -900,7 +900,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             const anchorId = await reported;
             return { anchorId: anchorId, elapsed: performance.now() - start };
             """,
-            arguments: ["stylesheetSources": spreadView.publicationStylesheetSources],
+            arguments: ["stylesheetSources": EPUBSpreadView.stylesheetSourcesArgument(spreadView.publicationStylesheetSources)],
             in: nil,
             contentWorld: .page
         ) as? [String: Any]

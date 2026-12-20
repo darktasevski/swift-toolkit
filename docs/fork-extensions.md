@@ -502,7 +502,8 @@ makes for a link's host when the link is touched, which happens before the click
 - **A refused stylesheet settles readiness.** A `<link>` the policy refuses never gets a `sheet`, so
   the waits that poll for one treat a stylesheet from outside the policy's stylesheet sources as
   settled. Each wait is handed those sources from Swift, the list the header's `style-src` is built
-  from, so the two cannot disagree.
+  from, so the two cannot disagree; a publication served from its own base URL carries no policy,
+  and its waits are handed `null`, which refuses nothing.
 
 Two limits. The rewrite reads bytes, so an 8-bit legacy encoding passes through it undecoded; a
 UTF-16 document is read as UTF-8 and written back in its own byte order, which drops an odd last
@@ -511,14 +512,14 @@ goes through `Resource.mapAsString` for Readium CSS after the rewrite, as it did
 
 | File | Change |
 | --- | --- |
-| `Sources/Navigator/EPUB/EPUBPublicationContentSecurityPolicy.swift` (new) | The header's value, from the scheme publication resources are served on, and `stylesheetSources(scheme:)`, the stylesheet sources its `style-src` names. |
+| `Sources/Navigator/EPUB/EPUBPublicationContentSecurityPolicy.swift` (new) | The header's value, from the scheme publication resources are served on, and `stylesheetSources(scheme:)`, the stylesheet sources its `style-src` names. An `EPUBSpreadView` extension gives the waits `publicationStylesheetSources` and `stylesheetSourcesArgument(_:)`, which passes `null` where no policy applies. |
 | `Sources/Navigator/EPUB/EPUBSpreadView+NavigationAdmission.swift` (new) | `navigationAdmission(for:navigationType:isMainFrame:issuedMainFrameLoad:publicationBaseURL:)`, a pure function, and `navigationPolicy(for:)`, which makes the delegate calls. |
 | `Sources/Navigator/EPUB/EPUBServedDocumentRewrite.swift` (new) | The hint removal, the link wrap and the `srcdoc` recursion, over bytes. It reads an `href` as the page parser does: character references, `https:host`, backslashes, embedded tabs and newlines; and it reads comments and CDATA sections as the HTML or the XML parser does. Any URL with a host is wrapped, `file:` and the wrapper's own scheme included, because WebKit looks up the host of a touched link whatever its scheme. |
 | `Sources/Navigator/EPUB/EPUBOutboundLinkWrapper.swift` (new) | `unwrap(_:)`. A URL wrapped twice is unwrapped once. |
 | `Sources/Navigator/EPUB/WebViewServer.swift` (upstream file) | `serve(at:contentSecurityPolicy:handler:)`; the value rides on the `.resources` route and is set as a header in `respond`. |
-| `Sources/Navigator/EPUB/EPUBNavigatorViewModel.swift` (upstream file) | Passes the policy when it registers the publication route; `serve(href:)` rewrites an HTML, XHTML or SVG document after repair and before Readium CSS, so the navigator's own links are never judged. |
+| `Sources/Navigator/EPUB/EPUBNavigatorViewModel.swift` (upstream file) | Passes the policy when it registers the publication route, and keeps its stylesheet sources in `publicationStylesheetSources` (nil for a publication with its own base URL); `serve(href:)` rewrites an HTML, XHTML or SVG document after repair and before Readium CSS, so the navigator's own links are never judged. |
 | `Sources/Navigator/EPUB/EPUBSpreadView.swift` (upstream file) | `issueMainFrameLoad(of:_:)` records the URL of the load the spread issues; `webView(_:decidePolicyFor:decisionHandler:)` calls the admission function with it and forgets it once admitted; a navigation with no target frame is judged as the main frame is. No other main-frame navigation starts, so `webView(_:didStartProvisionalNavigation:)` starts no generation of its own. `lastClick` is `private(set)`. |
-| `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift`, `EPUBFixedSpreadView.swift`, `EPUBNavigatorViewController.swift` (upstream files), `Scripts/src/anchor-tracking.js` and the reflowable bundle | The refused-stylesheet rule, in each wait that polls `link.sheet`; each is passed `publicationStylesheetSources` (on `EPUBSpreadView`), and `readium.initAnchorTracking` takes it as its second argument. |
+| `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift`, `EPUBFixedSpreadView.swift`, `EPUBNavigatorViewController.swift` (upstream files), `Scripts/src/anchor-tracking.js` and the reflowable bundle | The refused-stylesheet rule, in each wait that polls `link.sheet`; each is passed the policy's stylesheet sources, and `readium.initAnchorTracking` takes them as its second argument. |
 | `Sources/Navigator/EPUB/EPUBSpreadView+ExternalLinkActivation.swift`, `EPUBSpreadView+LinkContextMenu.swift` | Unwrap the URL before the publication-base check. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewNavigationAdmissionTests.swift` (new) | 16 tests over the admission table. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewContentPolicyTests.swift` (new) | 5 hosted tests: no book script runs on a current, preloaded or rebuilt spread; a `srcdoc` frame loads under the policy with its content rewritten; a refresh in the main frame leaves the spread on its document; one-page and two-page fixed spreads still run the wrapper's script. |

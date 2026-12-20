@@ -1376,7 +1376,10 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         do {
             _ = try await spread.webView.callAsyncJavaScript(
                 "readium.initAnchorTracking(anchorIds, stylesheetSources);",
-                arguments: ["anchorIds": anchorIds, "stylesheetSources": spread.publicationStylesheetSources],
+                arguments: [
+                    "anchorIds": anchorIds,
+                    "stylesheetSources": EPUBSpreadView.stylesheetSourcesArgument(spread.publicationStylesheetSources),
+                ],
                 in: nil,
                 contentWorld: .page
             )

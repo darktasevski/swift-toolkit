@@ -26,6 +26,10 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
     /// The base URL for the publication resources.
     private(set) var publicationBaseURL: AbsoluteURL!
 
+    /// The sources the Content-Security-Policy on publication responses allows a stylesheet, or nil
+    /// when the publication is served from its own base URL, without the policy.
+    private(set) var publicationStylesheetSources: [String]?
+
     /// The base URL for Readium assets (CSS, scripts, etc.) and fonts.
     let assetsBaseURL: any AbsoluteURL
 
@@ -151,6 +155,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             publicationBaseURL = url
         } else {
             // Serve publication resources.
+            publicationStylesheetSources = EPUBPublicationContentSecurityPolicy.stylesheetSources(scheme: server.scheme)
             publicationBaseURL = server.serve(
                 at: UUID().uuidString,
                 contentSecurityPolicy: EPUBPublicationContentSecurityPolicy.headerValue(scheme: server.scheme)

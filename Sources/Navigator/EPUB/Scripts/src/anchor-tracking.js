@@ -183,8 +183,11 @@ function scheduleEmit(anchorId) {
 function whenStylesheetsApplied(stylesheetSources, callback) {
   const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]'));
   // A stylesheet the publication's Content-Security-Policy refuses never gets a sheet, yet its
-  // load is over. `stylesheetSources` is the policy's list, from Swift.
+  // load is over. `stylesheetSources` is the policy's list, from Swift; null where no policy applies.
   const policyRefuses = (l) => {
+    if (stylesheetSources === null) {
+      return false;
+    }
     try {
       return !stylesheetSources.includes(new URL(l.href).protocol);
     } catch {
