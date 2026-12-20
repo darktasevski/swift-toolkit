@@ -881,6 +881,33 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: childDocument)
     }
 
+    /// The two-page wrapper is a separate bundle, and its wait asks the same predicate.
+    func testTwoPageFixedInitializationSettlesAStylesheetThePolicyRefuses() async throws {
+        let spreadView = makeFixedSpreadView(twoPages: true)
+        spreadView.frame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        spreadView.layoutIfNeeded()
+        try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
+        try await EPUBSpreadViewHosting.waitForFixedResourceLoad(in: spreadView)
+        try await enableAnimationFrames(in: spreadView)
+        let isTwoPageWrapper = try await spreadView.webView.callAsyncJavaScript(
+            "return document.getElementById('page-right') !== null;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? Bool
+        XCTAssertEqual(isTwoPageWrapper, true, "Setup: the spread did not load the two-page wrapper")
+        let childDocument = "document.querySelector('iframe').contentDocument"
+        try await installRefusedStylesheet(in: spreadView, documentExpression: childDocument)
+        let hostWindow = EPUBSpreadViewHosting.host(spreadView)
+        defer { hostWindow.isHidden = true }
+
+        let outcome = try await initializeLoadedFixedSpread(spreadView)
+
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertTrue(spreadView.readiness.isCommandReady)
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: childDocument)
+    }
+
     /// Anchor tracking waits for every stylesheet before its first report, and gives up only after
     /// about 1.5 s. Started by the spread's own initialization, it settles a stylesheet the policy
     /// refuses at once, so the report is immediate.
@@ -1628,9 +1655,10 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
 
     private func makeFixedSpreadView(
         scripts: [WKUserScript] = [],
-        stabilityBudget: EPUBInitializationStabilityBudget = EPUBSpreadViewCommandOutcomeTests.generousStabilityBudget
+        stabilityBudget: EPUBInitializationStabilityBudget = EPUBSpreadViewCommandOutcomeTests.generousStabilityBudget,
+        twoPages: Bool = false
     ) -> EPUBFixedSpreadView {
-        let fixture = makeFixture(layout: .fixed)
+        let fixture = makeFixture(layout: .fixed, double: twoPages, spreadsEnabled: twoPages)
         return EPUBFixedSpreadView(
             viewModel: fixture.viewModel,
             spread: fixture.spread,
@@ -1663,7 +1691,8 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
     private func makeFixture(
         layout: ReadiumShared.Layout,
         scroll: Bool = false,
-        double: Bool = false
+        double: Bool = false,
+        spreadsEnabled: Bool = false
     ) -> (
         viewModel: EPUBNavigatorViewModel,
         spread: EPUBSpread
@@ -1698,8 +1727,12 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         let viewModel = EPUBNavigatorViewModel(
             publication: publication,
             readingOrder: readingOrder,
-            config: .init(preferences: EPUBPreferences(scroll: scroll))
+            config: .init(preferences: EPUBPreferences(scroll: scroll, spread: spreadsEnabled ? .always : nil))
         )
+        if spreadsEnabled {
+            // The view model enables spreads, and so the two-page wrapper, once it knows the view's size.
+            viewModel.viewSizeWillChange(CGSize(width: 1200, height: 800))
+        }
         let first = EPUBSpreadResource(index: 0, link: link)
         let spread: EPUBSpread = double
             ? .double(EPUBDoubleSpread(first: first, second: EPUBSpreadResource(index: 1, link: secondLink)))
