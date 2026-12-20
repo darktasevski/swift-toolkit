@@ -112,7 +112,7 @@ extension EPUBSpreadView {
             window != nil && readiness.generation == generation
         }
         guard isCurrent(), canExportImages, action != .copy || viewModel.config.copyImage != nil else { return }
-        guard let contents = await image.read() else {
+        guard let contents = await viewModel.server.whileOpen({ await image.read() }) else {
             if isCurrent() {
                 presentImageActionError()
             }

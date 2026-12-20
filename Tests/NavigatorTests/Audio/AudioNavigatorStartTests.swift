@@ -378,6 +378,19 @@ struct AudioNavigatorStartTests {
             #expect(fixture.engine.playCount == 0)
             #expect(fixture.audioSession.startCount == 0)
         }
+
+        /// A jump still looking up its place when the navigator closed would otherwise open its
+        /// file again. `StartFixture.advancing()` is the positive control: an open navigator loads.
+        @Test func refusesAJumpThatArrivesLater() async throws {
+            let fixture = try await StartFixture.playing(resources: 2)
+            let loads = fixture.engine.loadCount
+
+            fixture.navigator.close()
+            let landed = await fixture.navigator.go(to: fixture.link(1), options: NavigatorGoOptions())
+
+            #expect(!landed)
+            #expect(fixture.engine.loadCount == loads)
+        }
     }
 
     /// Seeks and jumps in flight together, as in scrubbing or repeated skips, owe one restart.

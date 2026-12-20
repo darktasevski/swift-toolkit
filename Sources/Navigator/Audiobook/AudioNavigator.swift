@@ -223,6 +223,7 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
     /// While deinit will also clean up resources, calling close() explicitly
     /// guarantees synchronous cleanup and is recommended for deterministic behavior.
     public func close() {
+        isClosed = true
         playTask?.cancel()
         playTask = nil
         owedRestart = nil
@@ -285,6 +286,7 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
     /// many overlap. Set only while one is in flight. A pause or a close cancels it as it cancels
     /// `playTask`.
     private var owedRestart: OwedRestart?
+    private var isClosed = false
     private var navigationsInFlight = 0
 
     private enum OwedRestart {
@@ -471,6 +473,8 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
     public private(set) var currentLocation: Locator?
 
     public func go(to locator: Locator, options: NavigatorGoOptions) async -> Bool {
+        // A jump suspended across `close()` would load its file again.
+        guard !isClosed else { return false }
         // Checked first, so a jump that cannot land leaves playback alone.
         guard let newResourceIndex = publication.readingOrder.firstIndexWithHREF(locator.href) else {
             return false
