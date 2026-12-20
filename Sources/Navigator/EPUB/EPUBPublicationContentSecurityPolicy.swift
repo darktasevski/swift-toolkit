@@ -19,7 +19,7 @@ enum EPUBPublicationContentSecurityPolicy {
     static func headerValue(scheme: String) -> String {
         [
             "default-src \(scheme): data:",
-            "style-src \(scheme): data: 'unsafe-inline'",
+            "style-src \((stylesheetSources(scheme: scheme) + ["'unsafe-inline'"]).joined(separator: " "))",
             "script-src 'unsafe-eval'",
             "connect-src 'none'",
             "form-action 'none'",
@@ -27,5 +27,11 @@ enum EPUBPublicationContentSecurityPolicy {
             "base-uri 'none'",
             "frame-src \(scheme):",
         ].joined(separator: "; ")
+    }
+
+    /// Where a `<link>` stylesheet may load from, each written as a URL's `protocol` reads. A
+    /// readiness wait is handed this list: a stylesheet from anywhere else never gets a `sheet`.
+    static func stylesheetSources(scheme: String) -> [String] {
+        ["\(scheme):", "data:"]
     }
 }

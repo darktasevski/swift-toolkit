@@ -7,6 +7,7 @@
 @testable import ReadiumNavigator
 import ReadiumShared
 import UIKit
+import WebKit
 import XCTest
 
 /// Builds, hosts and waits for real spread views, for tests that drive a loaded WKWebView.
@@ -16,6 +17,23 @@ enum EPUBSpreadViewHosting {
 
     /// The resource both factories serve the chapter at.
     nonisolated static let chapterHREF = "chapter.html"
+
+    /// Counts the documents the main frame starts, in `window.name`, which a navigation within the
+    /// publication's origin keeps. Read with `mainFrameDocumentCount(in:)`.
+    static let mainFrameDocumentCounter = WKUserScript(
+        source: "window.name = String((Number(window.name) || 0) + 1);",
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+    )
+
+    static func mainFrameDocumentCount(in spreadView: EPUBSpreadView) async throws -> Int? {
+        try await spreadView.webView.callAsyncJavaScript(
+            "return Number(window.name);",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? Int
+    }
 
     /// A reflowable spread over a one-chapter publication whose `chapter.html` is `html`, framed as
     /// the suites that wait for a load off a window frame theirs: a web view with no size may not load.
@@ -131,6 +149,12 @@ enum EPUBSpreadViewHosting {
         }
     }
 
+    /// Waits until the iframe holds the resource and the wrapper has finished loading it.
+    ///
+    /// The wrapper sets `readium.link` in the resource and posts `spreadLoaded` in one task, 100 ms
+    /// after the iframe loads. Until it has run, hosting the view would deliver that post and hand
+    /// the generation to `spreadDidLoad`, so a test initializing by hand would find it taken.
+    ///
     /// Liveness backstop, not a performance bound — see `waitUntil`. Setup, so
     /// an expiry is an environmental skip for the reasons `waitForDocumentLoad`
     /// documents.
@@ -143,7 +167,7 @@ enum EPUBSpreadViewHosting {
         let deadline = clock.now.advanced(by: .seconds(30))
         while clock.now < deadline {
             let loaded = try await spreadView.webView.callAsyncJavaScript(
-                "const frame = document.querySelector('iframe'); return frame?.contentDocument?.URL.includes(resourceHREF) === true && frame.contentDocument.readyState === 'complete';",
+                "const frame = document.querySelector('iframe'); return frame?.contentDocument?.URL.includes(resourceHREF) === true && frame.contentDocument.readyState === 'complete' && frame.contentWindow.readium?.link !== undefined;",
                 arguments: ["resourceHREF": resourceHREF],
                 in: nil,
                 contentWorld: .page

@@ -260,7 +260,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
             let result = try await EPUBLocatorCommandWatchdog.run(
                 until: EPUBLocatorOperationDeadline(expiringAt: deadline),
                 clock: stabilityBudget.clock
-            ) { [webView] in
+            ) { [webView, publicationStylesheetSources] in
                 try await webView.callAsyncJavaScript(
                     """
                     const absoluteDeadline = performance.now() + deadlineMilliseconds;
@@ -269,18 +269,8 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     const cappedWait = new Promise(resolve => {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
-                    // A stylesheet the publication's Content-Security-Policy refuses never gets a
-                    // sheet, yet its load is over: the policy allows only the document's own scheme
-                    // and `data:`.
-                    const policyRefuses = link => {
-                        try {
-                            const protocol = new URL(link.href).protocol;
-                            return protocol !== link.ownerDocument.location.protocol && protocol !== 'data:';
-                        } catch {
-                            return false;
-                        }
-                    };
-                    const stylesheetSettled = link => link.sheet !== null || policyRefuses(link);
+                    // Defined once, in `Scripts/src/stylesheet-settlement.js`; the wrapper exposes it.
+                    const stylesheetSettled = link => spread.isStylesheetSettled(link, stylesheetSources);
                     const currentFramesAndDocuments = () => {
                         const frames = Array.from(document.querySelectorAll('iframe'));
                         const documents = frames.map(frame => frame.contentDocument);
@@ -342,6 +332,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     """,
                     arguments: [
                         "deadlineMilliseconds": remainingMilliseconds,
+                        "stylesheetSources": Self.stylesheetSourcesArgument(publicationStylesheetSources),
                     ],
                     in: nil,
                     contentWorld: .page

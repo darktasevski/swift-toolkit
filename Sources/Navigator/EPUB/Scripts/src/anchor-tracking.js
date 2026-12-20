@@ -16,6 +16,8 @@
 // Closure-captured handles leak across rapid initAnchorTracking calls.
 // All `let` bindings declared up-front to avoid TDZ surprises when
 // scheduleEmit etc. are invoked synchronously from observer install.
+import { isStylesheetSettled } from "./stylesheet-settlement";
+
 let observer = null;
 let stylesheetPollInterval = null;
 let emitDebounceListener = null;
@@ -180,20 +182,10 @@ function scheduleEmit(anchorId) {
 //   - requestIdleCallback is a scheduler, not a readiness signal.
 // The link.sheet poll is the canonical primitive per ADR-0097 Amendment 2
 // (host app's docs/ADR/0097-typographic-origin-correction.md).
-function whenStylesheetsApplied(callback) {
+function whenStylesheetsApplied(stylesheetSources, callback) {
   const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]'));
-  // A stylesheet the publication's Content-Security-Policy refuses never gets a sheet, yet its
-  // load is over: the policy allows only the document's own scheme and `data:`.
-  const policyRefuses = (l) => {
-    try {
-      const protocol = new URL(l.href).protocol;
-      return protocol !== document.location.protocol && protocol !== "data:";
-    } catch {
-      return false;
-    }
-  };
   const allReady = () =>
-    links.every((l) => l.sheet !== null || policyRefuses(l));
+    links.every((l) => isStylesheetSettled(l, stylesheetSources));
   if (allReady()) {
     callback();
     return;
@@ -266,7 +258,7 @@ function installPagehideListener() {
 
 window.readium = window.readium || {};
 
-window.readium.initAnchorTracking = function (anchorIds) {
+window.readium.initAnchorTracking = function (anchorIds, stylesheetSources) {
   // ALWAYS first — clears prior state for the re-init case AND for the
   // empty/oversized cases (re-extraction may shrink the chapter list to
   // zero; without the unconditional teardown the previously-installed
@@ -331,7 +323,7 @@ window.readium.initAnchorTracking = function (anchorIds) {
   }
   if (trackedAnchorIds.length === 0) return;
   installPagehideListener();
-  whenStylesheetsApplied(function () {
+  whenStylesheetsApplied(stylesheetSources, function () {
     installObserver();
     emitInitialAnchorIfApplicable();
   });

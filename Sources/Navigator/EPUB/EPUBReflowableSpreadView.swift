@@ -370,12 +370,11 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     expiringAt: stabilityBudget.deadline(.ownCap)
                 ),
                 clock: stabilityBudget.clock
-            ) { [webView] in
-                try await webView.callAsyncJavaScript(
-                    "readium.initAnchorTracking(anchorIds);",
-                    arguments: ["anchorIds": anchorIds],
-                    in: nil,
-                    contentWorld: .page
+            ) { [webView, publicationStylesheetSources] in
+                try await Self.initAnchorTracking(
+                    in: webView,
+                    anchorIds: anchorIds,
+                    stylesheetSources: publicationStylesheetSources
                 )
             }
         } catch is EPUBLocatorCommandWatchdog.Expired {
@@ -432,7 +431,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             let result = try await EPUBLocatorCommandWatchdog.run(
                 until: EPUBLocatorOperationDeadline(expiringAt: deadline),
                 clock: stabilityBudget.clock
-            ) { [webView] in
+            ) { [webView, publicationStylesheetSources] in
                 try await webView.callAsyncJavaScript(
                     """
                     const absoluteDeadline = performance.now() + deadlineMilliseconds;
@@ -441,18 +440,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     const cappedWait = new Promise(resolve => {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
-                    // A stylesheet the publication's Content-Security-Policy refuses never gets a
-                    // sheet, yet its load is over: the policy allows only the document's own scheme
-                    // and `data:`.
-                    const policyRefuses = link => {
-                        try {
-                            const protocol = new URL(link.href).protocol;
-                            return protocol !== link.ownerDocument.location.protocol && protocol !== 'data:';
-                        } catch {
-                            return false;
-                        }
-                    };
-                    const stylesheetSettled = link => link.sheet !== null || policyRefuses(link);
+                    // Defined once, in `Scripts/src/stylesheet-settlement.js`.
+                    const stylesheetSettled = link => readium.isStylesheetSettled(link, stylesheetSources);
                     const stabilityWork = async () => {
                         while (beforeDeadline()) {
                             const stylesheetLinks = Array.from(
@@ -496,6 +485,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     """,
                     arguments: [
                         "deadlineMilliseconds": remainingMilliseconds,
+                        "stylesheetSources": Self.stylesheetSourcesArgument(publicationStylesheetSources),
                     ],
                     in: nil,
                     contentWorld: .page

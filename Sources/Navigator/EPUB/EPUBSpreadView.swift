@@ -119,13 +119,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         let generation: EPUBSpreadReadiness.Generation
     }
 
-    private struct IssuingMainFrameNavigation {
-        let generation: EPUBSpreadReadiness.Generation
-        var provisionalNavigation: WKNavigation?
-    }
-
     private var currentMainFrameNavigation: MainFrameNavigationRecord?
-    private var issuingMainFrameNavigation: IssuingMainFrameNavigation?
     /// The URL of the main-frame load this spread issued and the navigation policy has not yet
     /// admitted. The policy admits no other main-frame navigation but a link activation.
     private var issuedMainFrameLoad: AnyURL?
@@ -309,9 +303,9 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     /// Told of the location transport's outcomes.
     func locationTransportDidReport(_ event: EPUBLocationTransportEvent) {}
 
-    /// Starts the generation before issuing an owned main-frame load of `url`. WebKit's
-    /// provisional-navigation callback then validates and associates the
-    /// returned navigation identity without advancing the generation again.
+    /// Starts the generation before issuing an owned main-frame load of `url`, and records the
+    /// navigation WebKit returns as that generation's. The navigation policy admits no other
+    /// main-frame load, so no other navigation starts a generation.
     @discardableResult
     func issueMainFrameLoad(
         of url: AnyURL,
@@ -319,23 +313,12 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     ) -> WKNavigation? {
         let generation = beginMainFrameLoading()
         issuedMainFrameLoad = url
-        issuingMainFrameNavigation = IssuingMainFrameNavigation(
-            generation: generation,
-            provisionalNavigation: nil
-        )
 
-        let navigation = operation()
-        let provisionalNavigation = issuingMainFrameNavigation?.provisionalNavigation
-        issuingMainFrameNavigation = nil
-
-        guard
-            let navigation,
-            provisionalNavigation == nil || provisionalNavigation === navigation
-        else {
+        guard let navigation = operation() else {
             if readiness.fail(ifCurrent: generation) {
                 locatorCommandBridge.invalidateDocument()
             }
-            return navigation
+            return nil
         }
 
         registerMainFrameNavigation(navigation, generation: generation)
@@ -1048,37 +1031,6 @@ extension EPUBSpreadView: WKScriptMessageHandler {
 }
 
 extension EPUBSpreadView: WKNavigationDelegate {
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard let navigation else { return }
-
-        if let record = currentMainFrameNavigation,
-           record.navigation === navigation
-        {
-            guard
-                record.generation == readiness.generation
-            else {
-                return
-            }
-            return
-        }
-
-        if var issuingMainFrameNavigation {
-            guard issuingMainFrameNavigation.generation == readiness.generation else {
-                return
-            }
-            issuingMainFrameNavigation.provisionalNavigation = navigation
-            self.issuingMainFrameNavigation = issuingMainFrameNavigation
-            registerMainFrameNavigation(
-                navigation,
-                generation: issuingMainFrameNavigation.generation
-            )
-            return
-        }
-
-        let generation = beginMainFrameLoading()
-        registerMainFrameNavigation(navigation, generation: generation)
-    }
-
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard let generation = currentMainFrameGeneration(for: navigation) else {
             return

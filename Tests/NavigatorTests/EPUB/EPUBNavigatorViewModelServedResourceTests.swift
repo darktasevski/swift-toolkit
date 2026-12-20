@@ -76,6 +76,28 @@ import XCTest
         "default-src readium: data:; style-src readium: data: 'unsafe-inline'; script-src 'unsafe-eval'; "
             + "connect-src 'none'; form-action 'none'; object-src readium:; base-uri 'none'; frame-src readium:"
 
+    /// The stylesheet waits are handed the sources the served policy names, and none for a
+    /// publication served from its own base URL, which carries no policy.
+    func testTheStylesheetWaitsAreHandedThePolicysSourcesOnlyWhereItApplies() {
+        let served = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: "<p>Chapter</p>")),
+        ])
+        XCTAssertEqual(served.publicationStylesheetSources, ["readium:", "data:"])
+
+        let chapter = Link(href: "chapter.html", mediaType: .html)
+        let remote = EPUBNavigatorViewModel(
+            publication: Publication(manifest: Manifest(
+                metadata: Metadata(title: "Remote publication"),
+                links: [Link(href: "https://example.invalid/book/manifest.json", rels: [.`self`])],
+                readingOrder: [chapter]
+            )),
+            readingOrder: [chapter],
+            config: .init()
+        )
+        XCTAssertNotNil(remote.publicationBaseURL)
+        XCTAssertNil(remote.publicationStylesheetSources)
+    }
+
     func testEveryPublicationResponseCarriesTheContentSecurityPolicy() async throws {
         let viewModel = makeViewModel(documents: [
             ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(body: "<p>Chapter</p>")),
