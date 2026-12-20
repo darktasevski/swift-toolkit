@@ -796,6 +796,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
 
+        try await scheduleDelayedStylesheet(in: spreadView, documentExpression: "document")
         let outcome = try await initializeLoadedReflowableSpread(spreadView)
         let stylesheetReady = try await spreadView.webView.callAsyncJavaScript(
             "const link = document.getElementById('late-stylesheet'); return link.getAttribute('href') === 'late.css' && link.sheet !== null;",
@@ -823,6 +824,10 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
 
+        try await scheduleDelayedStylesheet(
+            in: spreadView,
+            documentExpression: "document.querySelector('iframe').contentDocument"
+        )
         let outcome = try await initializeLoadedFixedSpread(spreadView)
         let stylesheetReady = try await spreadView.webView.callAsyncJavaScript(
             "const link = document.querySelector('iframe').contentDocument.getElementById('late-stylesheet'); return link.getAttribute('href') === 'late.css' && link.sheet !== null;",
@@ -1723,9 +1728,6 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             link.rel = 'stylesheet';
             link.id = 'late-stylesheet';
             targetDocument.head.append(link);
-            // A clock delay: these tests make `requestAnimationFrame` a zero timeout, so a frame
-            // countdown delays nothing.
-            setTimeout(() => { link.href = 'late.css'; }, 1500);
             return link.sheet === null;
             """,
             arguments: [:],
@@ -1733,6 +1735,26 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             contentWorld: .page
         ) as? Bool
         XCTAssertEqual(result, true)
+    }
+
+    /// Points the stylesheet `installDelayedStylesheet` added at `late.css` 1.5 s from now. Called
+    /// just before initialization, so its wait starts with the stylesheet still pending. A clock
+    /// delay: these tests make `requestAnimationFrame` a zero timeout, so a frame countdown delays
+    /// nothing.
+    private func scheduleDelayedStylesheet(
+        in spreadView: EPUBSpreadView,
+        documentExpression: String
+    ) async throws {
+        _ = try await spreadView.webView.callAsyncJavaScript(
+            """
+            const link = \(documentExpression).getElementById('late-stylesheet');
+            setTimeout(() => { link.href = 'late.css'; }, 1500);
+            return true;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
     }
 
     /// Links a stylesheet on a host outside the publication, which the publication's
