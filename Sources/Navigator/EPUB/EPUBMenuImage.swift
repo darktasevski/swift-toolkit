@@ -18,7 +18,8 @@ struct EPUBMenuImage {
     /// book's behalf.
     private static let admittedTypes: Set<UTType> = [.jpeg, .png, .gif, .webP]
 
-    private let resource: Resource
+    /// Resolved again at each read, so no handle on the publication outlives the read.
+    private let resource: () -> Resource?
     let fileStem: String
 
     static func resolve(_ url: URL, publication: Publication, baseURL: AbsoluteURL) -> Self? {
@@ -31,11 +32,12 @@ struct EPUBMenuImage {
             resource.sourceURL == nil || resource.sourceURL?.scheme == .file
         else { return nil }
 
-        return Self(resource: resource, fileStem: fileStem(for: url))
+        return Self(resource: { publication.get(link) }, fileStem: fileStem(for: url))
     }
 
     func read() async -> Contents? {
-        guard !Task.isCancelled, case let .success(length) = await resource.estimatedLength(),
+        guard !Task.isCancelled, let resource = resource(),
+              case let .success(length) = await resource.estimatedLength(),
               length.map({ $0 <= Self.byteLimit }) ?? true
         else { return nil }
 

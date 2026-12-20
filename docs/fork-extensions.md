@@ -448,6 +448,37 @@ The script tests have no layout, so the three calls are tested in a hosted web v
 | `Tests/NavigatorTests/EPUB/EPUBFixedPageAlignmentTests.swift` | 4 tests on a hosted fixed spread with unequal insets, measuring the page iframe in navigator space: an enlarged page in portrait and a reduced page in landscape centre on the safe-area midpoint, as do two facing pages of different sizes, and a width-fit page taller than the viewport starts at the top inset. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewHosting.swift` | `RecordingSpreadDelegate.contentInset`, the insets a hosted spread is given. |
 
+## A navigator on screen can stop reading its publication (Reader app #3972)
+
+`Publication.close()` closes the container, not what a navigator already holds. A ZIP container
+hands out a new resource per request, each with its own handle on the archive, and goes on doing so
+after it is closed. The EPUB `WebViewServer` caches the resources it served; the note popup and the
+image menu read through `publication.get` directly; PDFKit opens the file itself and the document
+on screen can read it again; an audiobook jump suspended in `publication.locate` loads its file
+when it resumes. All of that lasted until the navigator was deallocated, so a host that closes the
+publication while the view is still on screen could not know the file was no longer in use.
+
+`EPUBNavigatorViewController.close()`, `PDFNavigatorViewController.close()` and
+`AudioNavigator.close()` are that guarantee. The EPUB close refuses later scheme tasks, waits for
+the ones being served (including one the web view stopped, whose read is still running) and for a
+read made through `WebViewServer.whileOpen(_:)`, then drops the resource cache. The PDF close
+waits for a document being opened, drops the one on screen and the cached one, and loads none
+afterwards. The audio close refuses a jump that arrives after it.
+
+| File | Change |
+| --- | --- |
+| `Sources/Navigator/EPUB/EPUBNavigatorViewController+Close.swift` (new) | The public `close()`. |
+| `Sources/Navigator/EPUB/WebViewServer.swift` (upstream file) | `isClosed`, `servingTasks`, `close()`, `whileOpen(_:)`; `webView(_:start:)` refuses when closed and tracks the serving task. |
+| `Sources/Navigator/EPUB/EPUBNavigatorViewController.swift` (upstream file) | `viewModel` is no longer `private`; `getNoteData` reads inside `whileOpen`. |
+| `Sources/Navigator/EPUB/EPUBMenuImage.swift`, `EPUBPublicationMenu.swift` | The image is resolved again at each read, inside `whileOpen`, so no handle outlives the read. |
+| `Sources/Navigator/PDF/PDFNavigatorViewController.swift` (upstream file) | `isClosed`, `documentOpensInFlight`, `closeWaiters`, `close()`; `openDocument(at:)` refuses when closed. `close()` stays in the class body: an extension would need five private members widened. |
+| `Sources/Navigator/Audiobook/AudioNavigator.swift` (upstream file) | `isClosed`, set by `close()` and checked by `go(to:options:)`. |
+| `Tests/NavigatorTests/EPUB/WebViewServerCloseTests.swift`, `Tests/NavigatorTests/PDF/PDFNavigatorCloseTests.swift` (new), `Tests/NavigatorTests/Audio/AudioNavigatorStartTests.swift` | The refusals and the waits. |
+
+Upstreamable: yes, none of it depends on the host app. On a merge, keep the `isClosed` guard and
+the `servingTasks` bookkeeping in `WebViewServer.webView(_:start:)`, and both `isClosed` guards in
+`PDFNavigatorViewController.openDocument(at:)`.
+
 ## Upstream-rebase guidance
 
 The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it takes 3.x releases and hotfixes as they ship, and adopting Readium 4.0 is its own piece of work at 4.0.0. When merging an upstream release tag into `fork-extensions`:

@@ -424,7 +424,8 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     /// Not `private`: read from EPUBNavigatorViewController+Selection.swift.
     private(set) var positionsByReadingOrder: [[Locator]] = []
 
-    private let viewModel: EPUBNavigatorViewModel
+    // Not private: `EPUBNavigatorViewController+Close.swift` closes its server.
+    let viewModel: EPUBNavigatorViewModel
     public var publication: Publication {
         viewModel.publication
     }
@@ -1628,12 +1629,16 @@ extension EPUBNavigatorViewController: EPUBSpreadViewDelegate {
                 return nil
             }
 
-            // Read the note's resource through the publication's resource API.
-            guard let resource = publication.get(url.removingFragment()) else {
+            // Read the note's resource through the publication's resource API, inside the
+            // server's gate: a closed navigator reads nothing.
+            let read = await viewModel.server.whileOpen { [publication] in
+                await publication.get(url.removingFragment())?.read().asString()
+            }
+            guard let read else {
                 EPUBPageWorldLog.report(.noteResourceUnavailable, withholding: href)
                 return nil
             }
-            let contents = try await resource.read().asString().get()
+            let contents = try read.get()
             let document = try parse(contents)
 
             guard let aside = try document.select("#\(id)").first() else {
