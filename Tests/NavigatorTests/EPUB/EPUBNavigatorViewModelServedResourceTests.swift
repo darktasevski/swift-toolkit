@@ -6,6 +6,7 @@
 
 @_spi(Testing) @testable import ReadiumNavigator
 import ReadiumShared
+import WebKit
 import XCTest
 
 @MainActor final class EPUBNavigatorViewModelServedResourceTests: XCTestCase {
@@ -65,6 +66,718 @@ import XCTest
 
         let repairedHREFs = await repairSpy.repairedHREFs
         XCTAssertEqual(repairedHREFs, [xhtmlHREF, htmlHREF])
+    }
+
+    // MARK: - Content-Security-Policy
+
+    /// The policy the offline-reading spec measured, written out so a change to the served header
+    /// has to be made here as well.
+    private static let publicationContentSecurityPolicy =
+        "default-src readium: data:; style-src readium: data: 'unsafe-inline'; script-src 'unsafe-eval'; "
+            + "connect-src 'none'; form-action 'none'; object-src readium:; base-uri 'none'; frame-src readium:"
+
+    func testEveryPublicationResponseCarriesTheContentSecurityPolicy() async throws {
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(body: "<p>Chapter</p>")),
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: "<p>Chapter</p>")),
+            ServedDocument(href: "style.css", mediaType: .css, content: "p { margin: 0 }"),
+        ])
+
+        for href in ["chapter.xhtml", "chapter.html", "style.css"] {
+            let response = try await respond(to: publicationURL(href, in: viewModel), from: viewModel)
+            XCTAssertEqual(response.statusCode, 200, href)
+            XCTAssertEqual(
+                response.value(forHTTPHeaderField: "Content-Security-Policy"),
+                Self.publicationContentSecurityPolicy,
+                href
+            )
+        }
+    }
+
+    /// WebKit reads media in byte ranges; a partial response is served by its own path. Only a
+    /// resource of known length, such as a file, is served in ranges.
+    func testAPartialPublicationResponseCarriesTheContentSecurityPolicy() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("style.css")
+        try Data("p { margin: 0 } body { margin: 0 }".utf8).write(to: fileURL)
+        let viewModel = try makeViewModel(documents: [
+            ServedDocument(href: "style.css", mediaType: .css, resource: FileResource(file: XCTUnwrap(FileURL(url: fileURL)))),
+        ])
+        var request = try URLRequest(url: publicationURL("style.css", in: viewModel))
+        request.setValue("bytes=0-9", forHTTPHeaderField: "Range")
+
+        let response = try await respond(to: request, from: viewModel)
+
+        XCTAssertEqual(response.statusCode, 206)
+        XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Security-Policy"), Self.publicationContentSecurityPolicy)
+    }
+
+    /// The asset route serves the navigator's own scripts and styles, which the policy would refuse.
+    func testAnAssetResponseCarriesNoContentSecurityPolicy() async throws {
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: "<p>Chapter</p>")),
+        ])
+        let assetURL = viewModel.assetsBaseURL.url.appendingPathComponent("scripts/readium-reflowable.js")
+
+        let response = try await respond(to: assetURL, from: viewModel)
+
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(response.value(forHTTPHeaderField: "Access-Control-Allow-Origin"), "*")
+        XCTAssertNil(response.value(forHTTPHeaderField: "Content-Security-Policy"))
+    }
+
+    // MARK: - Resource hints
+
+    private static let outsideHints = [
+        #"<link rel="preconnect" href="https://hint-preconnect.example/"/>"#,
+        #"<link rel="dns-prefetch" href="//hint-dns.example"/>"#,
+        #"<link rel="prefetch" href="https://hint-prefetch.example/next.html"/>"#,
+        #"<link rel="preload" as="font" href="https://hint-preload.example/font.woff2"/>"#,
+        #"<link rel="modulepreload" href="https://hint-module.example/m.js"/>"#,
+        #"<link rel="prerender" href="https://hint-prerender.example/"/>"#,
+        #"<link href="https://hint-tokens.example/" rel="stylesheet PreConnect"/>"#,
+        #"<link rel='preconnect' href='https://hint-single-quoted.example/'/>"#,
+        #"<link rel="pre&#99;onnect" href="https&#58;//hint-escaped.example/"/>"#,
+    ]
+
+    private static let keptHeadLinks = [
+        #"<link rel="preload" as="image" href="images/hint-inside.png"/>"#,
+        #"<link rel="stylesheet" href="https://stylesheet.example/remote.css"/>"#,
+        #"<link rel="stylesheet" href="style.css"/>"#,
+    ]
+
+    func testAnXHTMLDocumentLosesEveryResourceHintNamingAnOutsideHost() async throws {
+        let head = (Self.outsideHints + Self.keptHeadLinks).joined(separator: "\n")
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(head: head, body: "<p>Chapter</p>")),
+        ])
+
+        let served = try await served("chapter.xhtml", from: viewModel)
+
+        assertHintsRemoved(from: served)
+    }
+
+    func testAnHTMLDocumentLosesEveryResourceHintNamingAnOutsideHost() async throws {
+        let head = (Self.outsideHints + Self.keptHeadLinks)
+            .map { $0.replacingOccurrences(of: "/>", with: ">") }
+            .joined(separator: "\n")
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(head: head, body: "<p>Chapter</p>")),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertHintsRemoved(from: served)
+    }
+
+    /// An XHTML `<link>` may be written with an end tag; removing only its start tag would leave
+    /// the document malformed.
+    func testAHintWrittenWithAnEndTagLeavesNoStrayEndTag() async throws {
+        let head = #"<link rel="preconnect" href="https://hint-preconnect.example/"></link><meta name="kept" content="1"/>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(head: head, body: "<p>Chapter</p>")),
+        ])
+
+        let served = try await served("chapter.xhtml", from: viewModel)
+
+        XCTAssertFalse(served.contains("hint-preconnect.example"))
+        XCTAssertFalse(served.contains("</link>"))
+        XCTAssertTrue(served.contains(#"<meta name="kept" content="1"/>"#))
+    }
+
+    private func assertHintsRemoved(from served: String, file: StaticString = #filePath, line: UInt = #line) {
+        for host in [
+            "hint-preconnect.example", "hint-dns.example", "hint-prefetch.example", "hint-preload.example",
+            "hint-module.example", "hint-prerender.example", "hint-tokens.example", "hint-single-quoted.example",
+            "hint-escaped.example",
+        ] {
+            XCTAssertFalse(served.contains(host), "\(host) is still named", file: file, line: line)
+        }
+        XCTAssertTrue(served.contains("images/hint-inside.png"), "a hint inside the publication was removed", file: file, line: line)
+        XCTAssertTrue(served.contains("https://stylesheet.example/remote.css"), "a stylesheet link was removed", file: file, line: line)
+        XCTAssertTrue(served.contains(#"href="style.css""#), "a packaged stylesheet link was removed", file: file, line: line)
+        XCTAssertTrue(served.contains("<p>Chapter</p>"), file: file, line: line)
+    }
+
+    // MARK: - Outbound links
+
+    func testAnXHTMLDocumentServesItsOutboundLinksWrapped() async throws {
+        let body = """
+        <p><a id="plain" href="https://plain.example/a?x=1&amp;y=2#frag">plain</a></p>
+        <p><a id="relative-scheme" href="//protocol-relative.example/p">protocol-relative</a></p>
+        <p><a id="single" href='http://single-quoted.example/'>single-quoted</a></p>
+        <p><a id="spaced" href = " https://spaced.example/ ">spaced</a></p>
+        <p><a id="escaped" href="https&#58;&#x2F;/escaped.example/">escaped</a></p>
+        <p><a id="lenient" href="https:lenient.example/a">lenient</a></p>
+        <p><a id="other-scheme" href="gopher://other-scheme.example/">other scheme</a></p>
+        <map name="m"><area id="area" shape="rect" coords="0,0,1,1" href="https://area.example/"/></map>
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <a id="svg-href" href="https://svg-href.example/"><text>svg</text></a>
+          <a id="svg-xlink" xlink:href="https://svg-xlink.example/"><text>svg</text></a>
+          <image id="svg-image" href="https://svg-image.example/i.png"/>
+        </svg>
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><mi id="math" href="https://math.example/">x</mi></math>
+        <p><a id="relative" href="chapter2.xhtml#note">relative</a></p>
+        <p><a id="fragment" href="#note">fragment</a></p>
+        <p><a id="javascript" href="javascript:void(0)">javascript</a></p>
+        <p><a id="mailto" href="mailto:someone@mail.example">mailto</a></p>
+        <p><a id="tel" href="tel:+15550100">tel</a></p>
+        <p><a id="no-href">no href</a></p>
+        <p><img id="image" src="https://image.example/i.png" alt=""/></p>
+        <p>Visit https://text.example/ today.</p>
+        """
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(body: body)),
+        ])
+
+        let served = try await served("chapter.xhtml", from: viewModel)
+
+        assertOutboundLinksWrapped(in: served, areaEnd: "/>")
+        XCTAssertTrue(served.contains(#"<a id="svg-href" href="x-hearth-outbound:https://svg-href.example/">"#))
+        XCTAssertTrue(served.contains(#"<a id="svg-xlink" xlink:href="x-hearth-outbound:https://svg-xlink.example/">"#))
+        XCTAssertTrue(served.contains(#"<image id="svg-image" href="https://svg-image.example/i.png"/>"#))
+        XCTAssertTrue(served.contains(#"<mi id="math" href="x-hearth-outbound:https://math.example/">"#))
+        XCTAssertTrue(served.contains(#"<img id="image" src="https://image.example/i.png" alt=""/>"#))
+    }
+
+    func testAnHTMLDocumentServesItsOutboundLinksWrapped() async throws {
+        let body = """
+        <p><A id="plain" HREF="https://plain.example/a?x=1&amp;y=2#frag">plain</A></p>
+        <p><a id="relative-scheme" href="//protocol-relative.example/p">protocol-relative</a></p>
+        <p><a id="single" href='http://single-quoted.example/'>single-quoted</a></p>
+        <p><a id="spaced" href = " https://spaced.example/ ">spaced</a></p>
+        <p><a id="escaped" href="https&#58;&#x2F;/escaped.example/">escaped</a></p>
+        <p><a id="lenient" href="https:lenient.example/a">lenient</a></p>
+        <p><a id="other-scheme" href="gopher://other-scheme.example/">other scheme</a></p>
+        <p><a id="unquoted" href=https://unquoted.example/a>unquoted</a></p>
+        <map name="m"><area id="area" shape="rect" coords="0,0,1,1" href="https://area.example/"></map>
+        <p><a id="relative" href="chapter2.xhtml#note">relative</a></p>
+        <p><a id="fragment" href="#note">fragment</a></p>
+        <p><a id="javascript" href="javascript:void(0)">javascript</a></p>
+        <p><a id="mailto" href="mailto:someone@mail.example">mailto</a></p>
+        <p><a id="tel" href="tel:+15550100">tel</a></p>
+        <p><a id="no-href">no href</a></p>
+        <p>Visit https://text.example/ today.</p>
+        <!-- <a id="commented" href="https://commented.example/">commented</a> -->
+        <textarea><a id="textarea" href="https://textarea.example/">text</a></textarea>
+        """
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertOutboundLinksWrapped(in: served, plainStart: #"<A id="plain" HREF="#, areaEnd: ">")
+        XCTAssertTrue(served.contains(#"<a id="unquoted" href=x-hearth-outbound:https://unquoted.example/a>"#))
+        XCTAssertTrue(served.contains(#"<a id="commented" href="https://commented.example/">"#))
+        XCTAssertTrue(served.contains(#"<a id="textarea" href="https://textarea.example/">"#))
+    }
+
+    /// WebKit looks up the host of any touched link, whatever its scheme.
+    func testALinkWithAHostIsWrappedWhateverItsScheme() async throws {
+        let body = #"""
+        <p><a id="file" href="file://file-host.example/book.epub">file</a></p>
+        <p><a id="file-backslashes" href="file:\\file-backslashes.example\book.epub">file</a></p>
+        <p><a id="wrapper" href="x-hearth-outbound://wrapper-host.example/">wrapper</a></p>
+        <p><a id="local-file" href="file:///Users/reader/book.epub">local file</a></p>
+        """#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        XCTAssertTrue(served.contains(#"<a id="file" href="x-hearth-outbound:file://file-host.example/book.epub">"#))
+        XCTAssertTrue(served.contains(#"<a id="file-backslashes" href="x-hearth-outbound:file://file-backslashes.example/book.epub">"#))
+        XCTAssertTrue(served.contains(#"<a id="wrapper" href="x-hearth-outbound:x-hearth-outbound://wrapper-host.example/">"#))
+        XCTAssertTrue(served.contains(#"<a id="local-file" href="file:///Users/reader/book.epub">"#), "a file URL with no host was wrapped")
+    }
+
+    /// A special scheme reads a backslash before the query as a slash; inside the wrapper it would
+    /// be part of the host.
+    func testABackslashInALinkIsServedAsTheSlashItIsReadAs() async throws {
+        let body = #"<p><a id="backslash" href="https:\\backslash.example\a\b?q=\x#f\y">backslash</a></p>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        XCTAssertTrue(served.contains(#"<a id="backslash" href="x-hearth-outbound:https://backslash.example/a/b?q=\x#f\y">"#))
+    }
+
+    /// The click bridge treats every MathML element with an `href` as a link, `<math>` included.
+    func testALinkOnTheMathElementItselfIsWrapped() async throws {
+        let body = #"<math xmlns="http://www.w3.org/1998/Math/MathML" href="https://math-element.example/"><mi>x</mi></math>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(body: body)),
+        ])
+
+        let served = try await served("chapter.xhtml", from: viewModel)
+
+        assertEveryMention(of: "https://math-element.example/", isWrappedIn: served)
+    }
+
+    /// `<!-->` and `<!--->` end where they start, and HTML reads a CDATA section outside SVG and
+    /// MathML as a comment the first `>` ends: the links after them are elements.
+    func testALinkAfterAnHTMLCommentOrCDATAThatEndsEarlyIsWrapped() async throws {
+        let body = #"""
+        <!--><a id="after-empty" href="https://after-empty.example/">e</a>
+        <!---><a id="after-dash" href="https://after-dash.example/">d</a>
+        <![CDATA[ x ]><a id="after-cdata" href="https://after-cdata.example/">c</a> ]]>
+        <svg><text><![CDATA[ x > <a id="svg-cdata" href="https://svg-cdata.example/">s</a>]]></text></svg>
+        <!-- a comment that would otherwise end the ones above -->
+        """#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertEveryMention(of: "https://after-empty.example/", isWrappedIn: served)
+        assertEveryMention(of: "https://after-dash.example/", isWrappedIn: served)
+        assertEveryMention(of: "https://after-cdata.example/", isWrappedIn: served)
+        XCTAssertTrue(served.contains(#"<a id="svg-cdata" href="https://svg-cdata.example/">"#), "text in an SVG CDATA section was rewritten")
+    }
+
+    /// XML reads a CDATA section anywhere, so its text is left alone.
+    func testACDATASectionInAnXHTMLDocumentIsText() async throws {
+        let body = #"<p><![CDATA[ x > <a id="cdata" href="https://cdata.example/">c</a>]]></p>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(body: body)),
+        ])
+
+        let served = try await served("chapter.xhtml", from: viewModel)
+
+        XCTAssertTrue(served.contains(body))
+    }
+
+    /// An SVG content document is served for WebKit to render and holds links of its own.
+    func testAnSVGDocumentServesItsOutboundLinksWrapped() async throws {
+        let svg = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <a id="svg-document" xlink:href="https://svg-document.example/"><text>svg</text></a>
+        </svg>
+        """#
+        let viewModel = makeViewModel(layout: .fixed, documents: [
+            ServedDocument(href: "page.svg", mediaType: .svg, content: svg),
+        ])
+
+        let served = try await served("page.svg", from: viewModel)
+
+        XCTAssertTrue(served.contains(#"<a id="svg-document" xlink:href="x-hearth-outbound:https://svg-document.example/">"#))
+    }
+
+    /// HTML decodes a numeric reference that lacks its semicolon, and `&quot` before a `&`.
+    func testACharacterReferenceWithoutItsSemicolonIsDecoded() async throws {
+        let body = #"""
+        <iframe srcdoc="&#60a href=https://no-semicolon.example/&#62n&#60/a&#62"></iframe>
+        <iframe srcdoc="&lt;a href=&quot;https://legacy-quot.example/&quot&gt;q&lt;/a&gt;"></iframe>
+        """#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertEveryMention(of: "https://no-semicolon.example/", isWrappedIn: served)
+        assertEveryMention(of: "https://legacy-quot.example/", isWrappedIn: served)
+    }
+
+    private func assertOutboundLinksWrapped(
+        in served: String,
+        plainStart: String = #"<a id="plain" href="#,
+        areaEnd: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let expected = [
+            plainStart + #""x-hearth-outbound:https://plain.example/a?x=1&amp;y=2#frag">"#,
+            // Made absolute first: `x-hearth-outbound://host/…` would keep a host.
+            #"<a id="relative-scheme" href="x-hearth-outbound:readium://protocol-relative.example/p">"#,
+            #"<a id="single" href='x-hearth-outbound:http://single-quoted.example/'>"#,
+            #"<a id="spaced" href = "x-hearth-outbound:https://spaced.example/">"#,
+            #"<a id="escaped" href="x-hearth-outbound:https://escaped.example/">"#,
+            // The page's parser reads this as `https://lenient.example/a`, so it has a host.
+            #"<a id="lenient" href="x-hearth-outbound:https://lenient.example/a">"#,
+            #"<a id="other-scheme" href="x-hearth-outbound:gopher://other-scheme.example/">"#,
+            #"<area id="area" shape="rect" coords="0,0,1,1" href="x-hearth-outbound:https://area.example/""# + areaEnd,
+            #"<a id="relative" href="chapter2.xhtml#note">"#,
+            ##"<a id="fragment" href="#note">"##,
+            #"<a id="javascript" href="javascript:void(0)">"#,
+            #"<a id="mailto" href="mailto:someone@mail.example">"#,
+            #"<a id="tel" href="tel:+15550100">"#,
+            #"<a id="no-href">"#,
+            "<p>Visit https://text.example/ today.</p>",
+        ]
+        for fragment in expected {
+            XCTAssertTrue(served.contains(fragment), "missing: \(fragment)", file: file, line: line)
+        }
+    }
+
+    // MARK: - srcdoc documents
+
+    /// The markup a `srcdoc` attribute holds is a document of its own, which the page's parser
+    /// reads after decoding the attribute.
+    func testTheMarkupASrcdocAttributeHoldsIsRewritten() async throws {
+        let xhtmlBody = ##"""
+        <iframe srcdoc="&lt;link rel=&quot;preconnect&quot; href=&quot;https://srcdoc-hint.example/&quot;/&gt;&lt;a href=&quot;https://srcdoc-link.example/a?x=1&amp;amp;y=2&quot;&gt;x&lt;/a&gt;&lt;iframe srcdoc=&quot;&amp;lt;a href=&amp;quot;https://srcdoc-deep.example/&amp;quot;&amp;gt;d&amp;lt;/a&amp;gt;&quot;&gt;&lt;/iframe&gt;"></iframe>
+        """##
+        let htmlBody = ##"""
+        <iframe srcdoc='<link rel="preconnect" href="https://srcdoc-hint.example/"><a href="https://srcdoc-link.example/a">x</a>'></iframe>
+        <iframe srcdoc="&lt;a href&equals;&quot;https&colon;//srcdoc-named.example/&quot;&gt;n&lt;/a&gt;"></iframe>
+        <iframe srcdoc=&#60;a&#32;href=https://srcdoc-numeric.example/&#62;u&#60;/a&#62;></iframe>
+        <IFRAME SRCDOC="&lt;a href=&quot;https://srcdoc-upper.example/&quot;&gt;U&lt;/a&gt;"></IFRAME>
+        """##
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(body: xhtmlBody)),
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: htmlBody)),
+        ])
+
+        let servedXHTML = try await served("chapter.xhtml", from: viewModel)
+        let servedHTML = try await served("chapter.html", from: viewModel)
+
+        XCTAssertFalse(servedXHTML.contains("srcdoc-hint.example"))
+        assertEveryMention(of: "https://srcdoc-link.example/", isWrappedIn: servedXHTML)
+        assertEveryMention(of: "https://srcdoc-deep.example/", isWrappedIn: servedXHTML)
+
+        XCTAssertFalse(servedHTML.contains("srcdoc-hint.example"))
+        assertEveryMention(of: "https://srcdoc-link.example/", isWrappedIn: servedHTML)
+        assertEveryMention(of: "//srcdoc-named.example/", isWrappedIn: servedHTML, as: "x-hearth-outbound:https://srcdoc-named.example/")
+        assertEveryMention(of: "https://srcdoc-numeric.example/", isWrappedIn: servedHTML)
+        assertEveryMention(of: "https://srcdoc-upper.example/", isWrappedIn: servedHTML)
+    }
+
+    /// Rewriting means writing the attribute back escaped. An attribute that needs no rewrite is
+    /// not touched.
+    func testASrcdocAttributeWithNothingToRewriteIsServedAsWritten() async throws {
+        let frame = ##"<iframe srcdoc="&lt;p&gt;Caf&amp;eacute; &copy; &#233; &amp;amp;&lt;/p&gt;&lt;a href=&quot;chapter2.html&quot;&gt;i&lt;/a&gt;"></iframe>"##
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: frame)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        XCTAssertTrue(served.contains(frame))
+    }
+
+    /// `srcdoc` documents are followed eight deep; a frame in the eighth is served empty.
+    func testASrcdocDocumentNestedDeeperThanEightIsServedEmpty() async throws {
+        var document = #"<a href="https://depth-nine.example/">9</a>"#
+        document = #"<a href="https://depth-eight.example/">8</a>"# + Self.srcdocFrame(document)
+        for _ in 1 ... 7 {
+            document = Self.srcdocFrame(document)
+        }
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: Self.srcdocFrame(document))),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertEveryMention(of: "https://depth-eight.example/", isWrappedIn: served)
+        XCTAssertFalse(served.contains("depth-nine.example"), "the ninth document was served")
+    }
+
+    /// An `<iframe>` in MathML is both a frame and a link: its attributes are rewritten in the order
+    /// they are written.
+    func testAFrameInMathMLHasItsHrefAndSrcdocRewrittenInOrder() async throws {
+        let frame = #"<iframe href="https://frame-href.example/" srcdoc="&lt;a href=&quot;https://frame-srcdoc.example/&quot;&gt;s&lt;/a&gt;"></iframe>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: "<math>\(frame)</math>")),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertEveryMention(of: "https://frame-href.example/", isWrappedIn: served)
+        assertEveryMention(of: "https://frame-srcdoc.example/", isWrappedIn: served)
+    }
+
+    /// `<iframe srcdoc>` holding `document`, escaped as the attribute's parser expects.
+    private static func srcdocFrame(_ document: String) -> String {
+        let escaped = document
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+        return #"<iframe srcdoc=""# + escaped + #""></iframe>"#
+    }
+
+    /// `url` is in the served document, and only ever as the wrapped URL.
+    private func assertEveryMention(
+        of url: String,
+        isWrappedIn served: String,
+        as wrapped: String? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let wrapped = wrapped ?? "x-hearth-outbound:" + url
+        let mentions = served.components(separatedBy: url).count - 1
+        let wrappedMentions = served.components(separatedBy: wrapped).count - 1
+        XCTAssertGreaterThan(wrappedMentions, 0, "\(url) is not served wrapped", file: file, line: line)
+        XCTAssertEqual(mentions, wrappedMentions, "\(url) is also served unwrapped", file: file, line: line)
+    }
+
+    /// A link to the publication's own server is not outbound, however it is written.
+    func testALinkToThePublicationsOwnOriginIsNotWrapped() async throws {
+        let content = DocumentBox()
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, box: content),
+        ])
+        let own = try publicationURL("chapter2.xhtml", in: viewModel).absoluteString
+        content.set(Self.xhtml(body: #"<p><a id="own" href="\#(own)">own</a></p>"#))
+
+        let served = try await served("chapter.xhtml", from: viewModel)
+
+        XCTAssertTrue(served.contains(#"<a id="own" href="\#(own)">"#))
+    }
+
+    /// Fixed-layout pages get no Readium CSS, and are still rewritten.
+    func testAFixedLayoutDocumentIsRewrittenToo() async throws {
+        let viewModel = makeViewModel(layout: .fixed, documents: [
+            ServedDocument(
+                href: "page.xhtml",
+                mediaType: .xhtml,
+                content: Self.xhtml(
+                    head: #"<link rel="preconnect" href="https://hint-preconnect.example/"/>"#,
+                    body: #"<p><a id="plain" href="https://plain.example/">plain</a></p>"#
+                )
+            ),
+        ])
+
+        let served = try await served("page.xhtml", from: viewModel)
+
+        XCTAssertFalse(served.contains("hint-preconnect.example"))
+        XCTAssertTrue(served.contains(#"<a id="plain" href="x-hearth-outbound:https://plain.example/">"#))
+    }
+
+    /// The rewrite reads markup. Anything else is served byte for byte.
+    func testAStylesheetIsServedUnchanged() async throws {
+        let stylesheet = #"/* <a href="https://plain.example/">x</a> <link rel="preconnect" href="https://hint.example/"> */"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "style.css", mediaType: .css, content: stylesheet),
+        ])
+
+        let served = try await served("style.css", from: viewModel)
+
+        XCTAssertEqual(served, stylesheet)
+    }
+
+    /// The rewrite acts on ASCII markup only, so a document in a legacy 8-bit encoding has its
+    /// links wrapped and every other byte passed on. Fixed layout, so that no Readium CSS step
+    /// follows the rewrite.
+    func testADocumentThatIsNotUTF8IsRewrittenWithoutDecodingIt() async throws {
+        let original = #"<html><body><a href="https://plain.example/">caf\#u{E9}</a></body></html>"#
+        let rewritten = #"<html><body><a href="x-hearth-outbound:https://plain.example/">caf\#u{E9}</a></body></html>"#
+        let latin1 = try XCTUnwrap(original.data(using: .isoLatin1))
+        XCTAssertNil(String(data: latin1, encoding: .utf8), "Setup: the fixture must not be UTF-8")
+        let viewModel = makeViewModel(layout: .fixed, documents: [
+            ServedDocument(href: "legacy.html", mediaType: .html, data: latin1),
+        ])
+
+        let served = try await servedData("legacy.html", from: viewModel)
+
+        XCTAssertEqual(served, try XCTUnwrap(rewritten.data(using: .isoLatin1)))
+    }
+
+    /// WebKit reads a document as UTF-16 from its byte order mark, or, for XML, from the bytes of
+    /// its declaration. Fixed layout, so that no Readium CSS step follows the rewrite.
+    func testAUTF16DocumentIsRewrittenInItsOwnEncoding() async throws {
+        let hint = #"<link rel="preconnect" href="https://hint-preconnect.example/"/>"#
+        func document(head: String, href: String) -> String {
+            #"<?xml version="1.0" encoding="UTF-16"?>"#
+                + #"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title>\#(head)</head>"#
+                + #"<body><a href="\#(href)">caf\#u{E9} \#u{1F4D6}</a></body></html>"#
+        }
+        let original = document(head: hint, href: "https://plain.example/")
+        let rewritten = document(head: "", href: "x-hearth-outbound:https://plain.example/")
+
+        for (name, encoding, mark) in Self.utf16Forms {
+            let viewModel = try makeViewModel(layout: .fixed, documents: [
+                ServedDocument(href: "page.xhtml", mediaType: .xhtml, data: Self.utf16(original, encoding, mark)),
+            ])
+
+            let served = try await servedData("page.xhtml", from: viewModel)
+
+            XCTAssertEqual(served, try Self.utf16(rewritten, encoding, mark), name)
+        }
+    }
+
+    /// Unpaired surrogates and an odd last byte included: nothing is decoded and written back.
+    func testAUTF16DocumentWithNothingToRewriteIsServedAsWritten() async throws {
+        let content = #"<?xml version="1.0"?><html><body><a href="chapter2.xhtml">inside</a></body></html>"#
+        for (name, encoding, mark) in Self.utf16Forms {
+            let malformedTail = Data([0x00, 0xD8, 0xD8, 0x00, 0x41])
+            let original = try Self.utf16(content, encoding, mark) + malformedTail
+            let viewModel = makeViewModel(layout: .fixed, documents: [
+                ServedDocument(href: "page.xhtml", mediaType: .xhtml, data: original),
+            ])
+
+            let served = try await servedData("page.xhtml", from: viewModel)
+
+            XCTAssertEqual(served, original, name)
+        }
+    }
+
+    private static let utf16Forms: [(name: String, encoding: String.Encoding, mark: [UInt8])] = [
+        ("little-endian with a byte order mark", .utf16LittleEndian, [0xFF, 0xFE]),
+        ("big-endian with a byte order mark", .utf16BigEndian, [0xFE, 0xFF]),
+        ("little-endian XML with no byte order mark", .utf16LittleEndian, []),
+        ("big-endian XML with no byte order mark", .utf16BigEndian, []),
+    ]
+
+    private static func utf16(_ content: String, _ encoding: String.Encoding, _ mark: [UInt8]) throws -> Data {
+        try Data(mark) + XCTUnwrap(content.data(using: encoding))
+    }
+
+    // MARK: - Fixtures
+
+    private struct ServedDocument {
+        let href: String
+        let mediaType: MediaType
+        let resource: Resource
+
+        init(href: String, mediaType: MediaType, content: String) {
+            self.init(href: href, mediaType: mediaType, data: Data(content.utf8))
+        }
+
+        init(href: String, mediaType: MediaType, data: Data) {
+            self.init(href: href, mediaType: mediaType, resource: DataResource(data: data))
+        }
+
+        init(href: String, mediaType: MediaType, resource: Resource) {
+            self.href = href
+            self.mediaType = mediaType
+            self.resource = resource
+        }
+
+        /// A document whose content is decided after the view model exists.
+        init(href: String, mediaType: MediaType, box: DocumentBox) {
+            self.href = href
+            self.mediaType = mediaType
+            resource = DataResource { .success(Data(box.get().utf8)) }
+        }
+    }
+
+    private static func xhtml(head: String = "", body: String) -> String {
+        """
+        <?xml version="1.0" encoding="utf-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter</title>\(head)</head><body>\(body)</body></html>
+        """
+    }
+
+    private static func html(head: String = "", body: String) -> String {
+        "<!doctype html><html><head><title>Chapter</title>\(head)</head><body>\(body)</body></html>"
+    }
+
+    private func makeViewModel(
+        layout: ReadiumShared.Layout = .reflowable,
+        documents: [ServedDocument]
+    ) -> EPUBNavigatorViewModel {
+        let links = documents.map { Link(href: $0.href, mediaType: $0.mediaType) }
+        let readingOrder = links.filter { $0.mediaType?.isHTML == true }
+        let publication = Publication(
+            manifest: Manifest(
+                metadata: Metadata(title: "Served document rewrite", layout: layout),
+                readingOrder: readingOrder,
+                resources: links.filter { $0.mediaType?.isHTML != true }
+            ),
+            container: CompositeContainer(documents.map {
+                SingleResourceContainer(resource: $0.resource, at: RelativeURL(path: $0.href)!.anyURL)
+            })
+        )
+        return EPUBNavigatorViewModel(publication: publication, readingOrder: readingOrder, config: .init())
+    }
+
+    private func publicationURL(_ href: String, in viewModel: EPUBNavigatorViewModel) throws -> URL {
+        try XCTUnwrap(viewModel.publicationBaseURL).url.appendingPathComponent(href)
+    }
+
+    private func servedData(_ href: String, from viewModel: EPUBNavigatorViewModel) async throws -> Data {
+        let relativeHREF = try XCTUnwrap(RelativeURL(path: href))
+        let optionalResponse = await viewModel.serve(href: relativeHREF)
+        let response = try XCTUnwrap(optionalResponse)
+        return try await response.0.read().get()
+    }
+
+    private func served(_ href: String, from viewModel: EPUBNavigatorViewModel) async throws -> String {
+        let data = try await servedData(href, from: viewModel)
+        return try XCTUnwrap(String(data: data, encoding: .utf8))
+    }
+
+    /// Asks the view model's server for `url` the way WebKit does, and returns its response.
+    private func respond(
+        to url: URL,
+        from viewModel: EPUBNavigatorViewModel
+    ) async throws -> HTTPURLResponse {
+        try await respond(to: URLRequest(url: url), from: viewModel)
+    }
+
+    private func respond(
+        to request: URLRequest,
+        from viewModel: EPUBNavigatorViewModel
+    ) async throws -> HTTPURLResponse {
+        let task = RecordingSchemeTask(request: request)
+        viewModel.server.webView(WKWebView(), start: task)
+        try await EPUBSpreadViewHosting.waitUntil { task.isSettled }
+        XCTAssertNil(task.error)
+        return try XCTUnwrap(task.response as? HTTPURLResponse)
+    }
+}
+
+/// Holds a document's content for a resource that reads it when served.
+private final class DocumentBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var content = ""
+
+    func set(_ content: String) {
+        lock.withLock { self.content = content }
+    }
+
+    func get() -> String {
+        lock.withLock { content }
+    }
+}
+
+/// Records what a scheme handler answers a request with.
+private final class RecordingSchemeTask: NSObject, WKURLSchemeTask, @unchecked Sendable {
+    let request: URLRequest
+    private let lock = NSLock()
+    private var recordedResponse: URLResponse?
+    private var recordedError: Error?
+    private var settled = false
+
+    init(request: URLRequest) {
+        self.request = request
+    }
+
+    var response: URLResponse? {
+        lock.withLock { recordedResponse }
+    }
+
+    var error: Error? {
+        lock.withLock { recordedError }
+    }
+
+    var isSettled: Bool {
+        lock.withLock { settled }
+    }
+
+    func didReceive(_ response: URLResponse) {
+        lock.withLock { recordedResponse = response }
+    }
+
+    func didReceive(_ data: Data) {}
+
+    func didFinish() {
+        lock.withLock { settled = true }
+    }
+
+    func didFailWithError(_ error: any Error) {
+        lock.withLock {
+            recordedError = error
+            settled = true
+        }
     }
 }
 

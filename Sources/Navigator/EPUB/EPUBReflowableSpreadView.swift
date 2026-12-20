@@ -228,7 +228,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return
         }
         let url = viewModel.url(to: spread.first.link)
-        issueMainFrameLoad {
+        issueMainFrameLoad(of: url) {
             webView.load(URLRequest(url: url.url))
         }
     }
@@ -441,12 +441,24 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     const cappedWait = new Promise(resolve => {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
+                    // A stylesheet the publication's Content-Security-Policy refuses never gets a
+                    // sheet, yet its load is over: the policy allows only the document's own scheme
+                    // and `data:`.
+                    const policyRefuses = link => {
+                        try {
+                            const protocol = new URL(link.href).protocol;
+                            return protocol !== link.ownerDocument.location.protocol && protocol !== 'data:';
+                        } catch {
+                            return false;
+                        }
+                    };
+                    const stylesheetSettled = link => link.sheet !== null || policyRefuses(link);
                     const stabilityWork = async () => {
                         while (beforeDeadline()) {
                             const stylesheetLinks = Array.from(
                                 document.querySelectorAll('link[rel~="stylesheet"]')
                             );
-                            if (stylesheetLinks.every(link => link.sheet !== null)) {
+                            if (stylesheetLinks.every(stylesheetSettled)) {
                                 break;
                             }
                             await nextFrame();

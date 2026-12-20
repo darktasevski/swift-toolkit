@@ -151,7 +151,10 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             publicationBaseURL = url
         } else {
             // Serve publication resources.
-            publicationBaseURL = server.serve(at: UUID().uuidString) { [weak self] in
+            publicationBaseURL = server.serve(
+                at: UUID().uuidString,
+                contentSecurityPolicy: EPUBPublicationContentSecurityPolicy.headerValue(scheme: server.scheme)
+            ) { [weak self] in
                 await self?.serve(href: $0)
             }
         }
@@ -269,6 +272,16 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             resource = TransformingResource(resource) { result in
                 await result.asyncMap { data in await repair(href, data) }
             }
+        }
+        // After repair and before Readium CSS, so the navigator's own links are never judged. An
+        // SVG content document holds links too, though its kind is binary to the repair.
+        let isMarkup = resolution.documentKind != .binary || resolution.mediaType.matches(.svg)
+        if isMarkup, let publicationBaseURL {
+            let rewrite = EPUBServedDocumentRewrite(
+                publicationBaseURL: publicationBaseURL,
+                isHTML: resolution.documentKind == .html
+            )
+            resource = TransformingResource(resource) { $0.map(rewrite.callAsFunction) }
         }
         resource = injectReadiumCSS(in: resource, at: href)
         return (resource, resolution.mediaType)

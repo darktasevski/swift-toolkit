@@ -93,7 +93,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     let imageMenuBridge = EPUBImageMenuBridge()
     let publicationMenu = EPUBPublicationMenu()
 
-    private var lastClick: ClickEvent?
+    /// Read by `EPUBSpreadView+NavigationAdmission.swift`, which hands it over with an internal link.
+    private(set) var lastClick: ClickEvent?
 
     /// If YES, the content will be faded in once loaded.
     let animatedLoad: Bool
@@ -125,6 +126,9 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
     private var currentMainFrameNavigation: MainFrameNavigationRecord?
     private var issuingMainFrameNavigation: IssuingMainFrameNavigation?
+    /// The URL of the main-frame load this spread issued and the navigation policy has not yet
+    /// admitted. The policy admits no other main-frame navigation but a link activation.
+    private var issuedMainFrameLoad: AnyURL?
 
     var isCommandReady: Bool {
         readiness.isCommandReady
@@ -305,14 +309,16 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     /// Told of the location transport's outcomes.
     func locationTransportDidReport(_ event: EPUBLocationTransportEvent) {}
 
-    /// Starts the generation before issuing an owned main-frame load. WebKit's
+    /// Starts the generation before issuing an owned main-frame load of `url`. WebKit's
     /// provisional-navigation callback then validates and associates the
     /// returned navigation identity without advancing the generation again.
     @discardableResult
     func issueMainFrameLoad(
+        of url: AnyURL,
         _ operation: () -> WKNavigation?
     ) -> WKNavigation? {
         let generation = beginMainFrameLoading()
+        issuedMainFrameLoad = url
         issuingMainFrameNavigation = IssuingMainFrameNavigation(
             generation: generation,
             provisionalNavigation: nil
@@ -1105,22 +1111,20 @@ extension EPUBSpreadView: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        var policy: WKNavigationActionPolicy = .allow
-
-        if navigationAction.navigationType == .linkActivated {
-            if let url = navigationAction.request.url {
-                // Check if url is internal or external
-                if let relativeURL = viewModel.publicationBaseURL.relativize(url) {
-                    delegate?.spreadView(self, didTapOnInternalLink: relativeURL.string, clickEvent: lastClick)
-                } else {
-                    delegate?.spreadView(self, didTapOnExternalURL: url)
-                }
-
-                policy = .cancel
-            }
+        // No target frame means a new window, which is judged as the main frame is.
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        let admission = Self.navigationAdmission(
+            for: navigationAction.request.url,
+            navigationType: navigationAction.navigationType,
+            isMainFrame: isMainFrame,
+            issuedMainFrameLoad: issuedMainFrameLoad,
+            publicationBaseURL: viewModel.publicationBaseURL
+        )
+        if isMainFrame, admission == .admit {
+            // Admitted once: a reload or a refresh of the same URL is the book's, not the spread's.
+            issuedMainFrameLoad = nil
         }
-
-        decisionHandler(policy)
+        decisionHandler(navigationPolicy(for: admission))
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

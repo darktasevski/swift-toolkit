@@ -74,7 +74,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
             )
 
             // The publication's base URL is used to make sure we can access the resources through the iframe with JavaScript.
-            issueMainFrameLoad {
+            issueMainFrameLoad(of: viewModel.publicationBaseURL.anyURL) {
                 webView.loadHTMLString(
                     wrapperPage,
                     baseURL: viewModel.publicationBaseURL.url
@@ -269,6 +269,18 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     const cappedWait = new Promise(resolve => {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
+                    // A stylesheet the publication's Content-Security-Policy refuses never gets a
+                    // sheet, yet its load is over: the policy allows only the document's own scheme
+                    // and `data:`.
+                    const policyRefuses = link => {
+                        try {
+                            const protocol = new URL(link.href).protocol;
+                            return protocol !== link.ownerDocument.location.protocol && protocol !== 'data:';
+                        } catch {
+                            return false;
+                        }
+                    };
+                    const stylesheetSettled = link => link.sheet !== null || policyRefuses(link);
                     const currentFramesAndDocuments = () => {
                         const frames = Array.from(document.querySelectorAll('iframe'));
                         const documents = frames.map(frame => frame.contentDocument);
@@ -283,7 +295,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                             loaded = currentFramesAndDocuments();
                             if (loaded && loaded.documents.every(child => {
                                 const links = Array.from(child.querySelectorAll('link[rel~="stylesheet"]'));
-                                return links.every(link => link.sheet !== null);
+                                return links.every(stylesheetSettled);
                             })) {
                                 break;
                             }

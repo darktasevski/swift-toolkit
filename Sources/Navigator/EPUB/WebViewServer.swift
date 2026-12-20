@@ -30,7 +30,7 @@ import WebKit
     private enum RouteHandler {
         case file(FileURL)
         case directory(FileURL)
-        case resources(@MainActor (RelativeURL) async -> (Resource, MediaType)?)
+        case resources(@MainActor (RelativeURL) async -> (Resource, MediaType)?, contentSecurityPolicy: String?)
     }
 
     /// Registered routes, sorted by reverse alphabetical order to ensure
@@ -69,12 +69,19 @@ import WebKit
     /// `nil` for 404. Returned resources are automatically wrapped in a
     /// `BufferingResource` cache.
     ///
+    /// - Parameter contentSecurityPolicy: Sent as the `Content-Security-Policy` header of every
+    ///   response on the route.
+    ///
     /// Returns the base URL (e.g. `readium://{uuid}/`).
     @discardableResult
-    func serve(at route: String, handler: @escaping @MainActor (RelativeURL) async -> (Resource, MediaType)?) -> AbsoluteURL {
+    func serve(
+        at route: String,
+        contentSecurityPolicy: String? = nil,
+        handler: @escaping @MainActor (RelativeURL) async -> (Resource, MediaType)?
+    ) -> AbsoluteURL {
         let route = normalizedRoute(route, isDirectory: true)
         let baseURL = AnyURL(string: "\(scheme)://\(route)")!.absoluteURL!
-        insertRoute((path: route, baseURL: baseURL, handler: .resources(handler)))
+        insertRoute((path: route, baseURL: baseURL, handler: .resources(handler, contentSecurityPolicy: contentSecurityPolicy)))
         return baseURL
     }
 
@@ -204,7 +211,7 @@ import WebKit
                 await serveFile(urlSchemeTask, at: file, requestURL: requestURL, allowCrossOrigin: true)
                 return
 
-            case let .resources(handler):
+            case let .resources(handler, contentSecurityPolicy):
                 guard let relativeURL = route.baseURL.relativize(requestURL) else {
                     continue
                 }
@@ -212,7 +219,8 @@ import WebKit
                     urlSchemeTask,
                     relativeURL: relativeURL,
                     handler: handler,
-                    requestURL: requestURL
+                    requestURL: requestURL,
+                    contentSecurityPolicy: contentSecurityPolicy
                 )
                 return
             }
@@ -226,7 +234,8 @@ import WebKit
         _ urlSchemeTask: WKURLSchemeTask,
         relativeURL: RelativeURL,
         handler: @MainActor (RelativeURL) async -> (Resource, MediaType)?,
-        requestURL: URL
+        requestURL: URL,
+        contentSecurityPolicy: String?
     ) async {
         // Reuse a cached buffered resource to benefit from forward-seek
         // optimization and read-ahead buffering, or create and cache a new
@@ -250,7 +259,8 @@ import WebKit
             resource,
             with: urlSchemeTask,
             mediaType: mediaType,
-            requestURL: requestURL
+            requestURL: requestURL,
+            contentSecurityPolicy: contentSecurityPolicy
         )
     }
 
@@ -279,7 +289,8 @@ import WebKit
         with urlSchemeTask: WKURLSchemeTask,
         mediaType: MediaType?,
         requestURL: URL,
-        allowCrossOrigin: Bool = false
+        allowCrossOrigin: Bool = false,
+        contentSecurityPolicy: String? = nil
     ) async {
         // Try to serve a byte range if the client requested one and the
         // resource length is known.
@@ -290,7 +301,7 @@ import WebKit
             let result = await resource.read(range: range)
             switch result {
             case let .success(data):
-                await respond(urlSchemeTask, with: data, range: range, totalLength: totalLength, mediaType: mediaType, url: requestURL, allowCrossOrigin: allowCrossOrigin)
+                await respond(urlSchemeTask, with: data, range: range, totalLength: totalLength, mediaType: mediaType, url: requestURL, allowCrossOrigin: allowCrossOrigin, contentSecurityPolicy: contentSecurityPolicy)
             case let .failure(error):
                 EPUBPageWorldLog.report(.resourceRangeReadFailed, withholding: (requestURL, range, error))
                 await fail(urlSchemeTask, with: URLError(.resourceUnavailable))
@@ -302,7 +313,7 @@ import WebKit
         let result = await resource.read()
         switch result {
         case let .success(data):
-            await respond(urlSchemeTask, with: data, range: nil, totalLength: UInt64(data.count), mediaType: mediaType, url: requestURL, allowCrossOrigin: allowCrossOrigin)
+            await respond(urlSchemeTask, with: data, range: nil, totalLength: UInt64(data.count), mediaType: mediaType, url: requestURL, allowCrossOrigin: allowCrossOrigin, contentSecurityPolicy: contentSecurityPolicy)
         case let .failure(error):
             EPUBPageWorldLog.report(.resourceReadFailed, withholding: (requestURL, error))
             await fail(urlSchemeTask, with: URLError(.resourceUnavailable))
@@ -333,7 +344,8 @@ import WebKit
         totalLength: UInt64,
         mediaType: MediaType?,
         url: URL,
-        allowCrossOrigin: Bool
+        allowCrossOrigin: Bool,
+        contentSecurityPolicy: String?
     ) async {
         var headers: [String: String] = [
             "Content-Length": "\(data.count)",
@@ -349,6 +361,10 @@ import WebKit
             // load without this header. Mirrors `allowCors()` in the Kotlin
             // toolkit's WebViewServer. See issue #802.
             headers["Access-Control-Allow-Origin"] = "*"
+        }
+
+        if let contentSecurityPolicy {
+            headers["Content-Security-Policy"] = contentSecurityPolicy
         }
 
         if let mediaType {
