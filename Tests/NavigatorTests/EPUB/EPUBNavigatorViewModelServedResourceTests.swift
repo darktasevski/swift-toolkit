@@ -300,6 +300,40 @@ import XCTest
         assertEveryMention(of: "https://math-element.example/", isWrappedIn: served)
     }
 
+    /// `<!-->` and `<!--->` end where they start, and HTML reads a CDATA section outside SVG and
+    /// MathML as a comment the first `>` ends: the links after them are elements.
+    func testALinkAfterAnHTMLCommentOrCDATAThatEndsEarlyIsWrapped() async throws {
+        let body = #"""
+        <!--><a id="after-empty" href="https://after-empty.example/">e</a>
+        <!---><a id="after-dash" href="https://after-dash.example/">d</a>
+        <![CDATA[ x ]><a id="after-cdata" href="https://after-cdata.example/">c</a> ]]>
+        <svg><text><![CDATA[ x > <a id="svg-cdata" href="https://svg-cdata.example/">s</a>]]></text></svg>
+        <!-- a comment that would otherwise end the ones above -->
+        """#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertEveryMention(of: "https://after-empty.example/", isWrappedIn: served)
+        assertEveryMention(of: "https://after-dash.example/", isWrappedIn: served)
+        assertEveryMention(of: "https://after-cdata.example/", isWrappedIn: served)
+        XCTAssertTrue(served.contains(#"<a id="svg-cdata" href="https://svg-cdata.example/">"#), "text in an SVG CDATA section was rewritten")
+    }
+
+    /// XML reads a CDATA section anywhere, so its text is left alone.
+    func testACDATASectionInAnXHTMLDocumentIsText() async throws {
+        let body = #"<p><![CDATA[ x > <a id="cdata" href="https://cdata.example/">c</a>]]></p>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(body: body)),
+        ])
+
+        let served = try await served("chapter.xhtml", from: viewModel)
+
+        XCTAssertTrue(served.contains(body))
+    }
+
     private func assertOutboundLinksWrapped(
         in served: String,
         plainStart: String = #"<a id="plain" href="#,

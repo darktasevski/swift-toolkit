@@ -25,8 +25,11 @@ struct EPUBServedDocumentRewrite {
     private let scheme: [UInt8]
     /// The publication's `host[:port]`, lowercased.
     private let authority: [UInt8]
+    /// Whether the document is read by the HTML parser rather than the XML one.
+    private let isHTML: Bool
 
-    init(publicationBaseURL: AbsoluteURL) {
+    init(publicationBaseURL: AbsoluteURL, isHTML: Bool) {
+        self.isHTML = isHTML
         scheme = Array(publicationBaseURL.scheme.rawValue.lowercased().utf8)
         let afterScheme = publicationBaseURL.string.utf8.drop { $0 != UInt8(ascii: ":") }.dropFirst()
         authority = afterScheme
@@ -38,9 +41,9 @@ struct EPUBServedDocumentRewrite {
     func callAsFunction(_ document: Data) -> Data {
         let bytes = [UInt8](document)
         if let utf16 = UTF16Document(bytes) {
-            return rewritten(utf16.utf8, depth: 0).map { Data(utf16.encoded($0)) } ?? document
+            return rewritten(utf16.utf8, depth: 0, isHTML: isHTML).map { Data(utf16.encoded($0)) } ?? document
         }
-        return rewritten(bytes, depth: 0).map { Data($0) } ?? document
+        return rewritten(bytes, depth: 0, isHTML: isHTML).map { Data($0) } ?? document
     }
 
     /// How deep `srcdoc` documents are followed. A deeper one is served empty, since its links
@@ -48,13 +51,14 @@ struct EPUBServedDocumentRewrite {
     private static let maximumSrcdocDepth = 8
 
     /// `input` rewritten, or `nil` when it needs no rewrite.
-    private func rewritten(_ input: [UInt8], depth: Int) -> [UInt8]? {
+    private func rewritten(_ input: [UInt8], depth: Int, isHTML: Bool) -> [UInt8]? {
         var output: [UInt8] = []
         output.reserveCapacity(input.count + 256)
         // Everything before `copied` is already in `output`.
         var copied = 0
         var index = 0
         var mathDepth = 0
+        var svgDepth = 0
 
         func replace(_ range: Range<Int>, with bytes: [UInt8]) {
             output.append(contentsOf: input[copied ..< range.lowerBound])
@@ -64,11 +68,22 @@ struct EPUBServedDocumentRewrite {
 
         while let open = input[index...].firstIndex(of: UInt8(ascii: "<")) {
             if Self.hasPrefix(input, at: open, "<!--") {
+                // `<!-->` and `<!--->` are whole comments.
+                if Self.hasPrefix(input, at: open + 4, ">") {
+                    index = open + 5
+                    continue
+                }
+                if Self.hasPrefix(input, at: open + 4, "->") {
+                    index = open + 6
+                    continue
+                }
                 guard let end = Self.find("-->", in: input, from: open + 4) else { break }
                 index = end + 3
                 continue
             }
-            if Self.hasPrefix(input, at: open, "<![CDATA[") {
+            // HTML reads a CDATA section only in SVG and MathML; elsewhere it is a comment that the
+            // first `>` ends, which the `<!` case below reads.
+            if Self.hasPrefix(input, at: open, "<![CDATA["), !isHTML || mathDepth > 0 || svgDepth > 0 {
                 guard let end = Self.find("]]>", in: input, from: open + 9) else { break }
                 index = end + 3
                 continue
@@ -82,8 +97,11 @@ struct EPUBServedDocumentRewrite {
             }
             if next == UInt8(ascii: "/") {
                 guard let end = input[open...].firstIndex(of: UInt8(ascii: ">")) else { break }
-                if Self.localName(of: input[(open + 2) ..< end].prefix { !Self.isNameEnd($0) }) == Self.math {
+                let name = Self.localName(of: input[(open + 2) ..< end].prefix { !Self.isNameEnd($0) })
+                if name == Self.math {
                     mathDepth = max(0, mathDepth - 1)
+                } else if name == Self.svg {
+                    svgDepth = max(0, svgDepth - 1)
                 }
                 index = end + 1
                 continue
@@ -111,7 +129,7 @@ struct EPUBServedDocumentRewrite {
                 if isFrame, input[attribute.name].map(Self.lowercased) == Self.srcdoc, let quoted = attribute.quotedValue {
                     if depth >= Self.maximumSrcdocDepth {
                         replace(quoted, with: Array("\"\"".utf8))
-                    } else if let document = rewritten(CharacterReference.decoded(input[value]), depth: depth + 1) {
+                    } else if let document = rewritten(CharacterReference.decoded(input[value]), depth: depth + 1, isHTML: true) {
                         replace(quoted, with: Self.quotedAttributeValue(document))
                     }
                 } else if isLink, Self.isHref(input[attribute.name]), let wrapped = wrapped(input[value]) {
@@ -123,6 +141,8 @@ struct EPUBServedDocumentRewrite {
             }
             if name == Self.math {
                 mathDepth += 1
+            } else if name == Self.svg {
+                svgDepth += 1
             } else if Self.rawTextElements.contains(name) {
                 // Markup inside these is text, not elements.
                 guard let end = Self.findEndTag(named: input[tag.name], in: input, from: tag.end) else { break }
@@ -252,6 +272,7 @@ struct EPUBServedDocumentRewrite {
     private static let iframe = Array("iframe".utf8)
     private static let srcdoc = Array("srcdoc".utf8)
     private static let math = Array("math".utf8)
+    private static let svg = Array("svg".utf8)
     private static let rel = Array("rel".utf8)
     private static let href = Array("href".utf8)
     private static let file = Array("file".utf8)

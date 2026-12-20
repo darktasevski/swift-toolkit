@@ -275,7 +275,10 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         }
         // After repair and before Readium CSS, so the navigator's own links are never judged.
         if resolution.documentKind != .binary, let publicationBaseURL {
-            let rewrite = EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL)
+            let rewrite = EPUBServedDocumentRewrite(
+                publicationBaseURL: publicationBaseURL,
+                isHTML: resolution.documentKind == .html
+            )
             resource = TransformingResource(resource) { $0.map(rewrite.callAsFunction) }
         }
         resource = injectReadiumCSS(in: resource, at: href)
