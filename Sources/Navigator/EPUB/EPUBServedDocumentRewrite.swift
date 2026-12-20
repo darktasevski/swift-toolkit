@@ -102,19 +102,18 @@ struct EPUBServedDocumentRewrite {
                 }
                 continue
             }
-            if name == Self.iframe {
-                for attribute in tag.attributes where input[attribute.name].map(Self.lowercased) == Self.srcdoc {
-                    guard let value = attribute.value, let quoted = attribute.quotedValue else { continue }
+            let isFrame = name == Self.iframe
+            let isLink = name == Self.a || name == Self.area || mathDepth > 0
+            // One pass in document order: `replace` takes ranges in ascending order.
+            for attribute in tag.attributes {
+                guard let value = attribute.value else { continue }
+                if isFrame, input[attribute.name].map(Self.lowercased) == Self.srcdoc, let quoted = attribute.quotedValue {
                     if depth >= Self.maximumSrcdocDepth {
                         replace(quoted, with: Array("\"\"".utf8))
                     } else if let document = rewritten(CharacterReference.decoded(input[value]), depth: depth + 1) {
                         replace(quoted, with: Self.quotedAttributeValue(document))
                     }
-                }
-            }
-            if name == Self.a || name == Self.area || mathDepth > 0 {
-                for attribute in tag.attributes where Self.isHref(input[attribute.name]) {
-                    guard let value = attribute.value, let wrapped = wrapped(input[value]) else { continue }
+                } else if isLink, Self.isHref(input[attribute.name]), let wrapped = wrapped(input[value]) {
                     replace(value, with: wrapped)
                 }
             }

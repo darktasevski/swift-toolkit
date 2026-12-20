@@ -332,6 +332,20 @@ import XCTest
         XCTAssertTrue(served.contains(frame))
     }
 
+    /// An `<iframe>` in MathML is both a frame and a link: its attributes are rewritten in the order
+    /// they are written.
+    func testAFrameInMathMLHasItsHrefAndSrcdocRewrittenInOrder() async throws {
+        let frame = #"<iframe href="https://frame-href.example/" srcdoc="&lt;a href=&quot;https://frame-srcdoc.example/&quot;&gt;s&lt;/a&gt;"></iframe>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: "<math>\(frame)</math>")),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertEveryMention(of: "https://frame-href.example/", isWrappedIn: served)
+        assertEveryMention(of: "https://frame-srcdoc.example/", isWrappedIn: served)
+    }
+
     /// `url` is in the served document, and only ever as the wrapped URL.
     private func assertEveryMention(
         of url: String,
