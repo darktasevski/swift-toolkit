@@ -873,6 +873,44 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: childDocument)
     }
 
+    /// Anchor tracking waits for every stylesheet before its first report, and gives up only after
+    /// about 1.5 s. A stylesheet the policy refuses is settled at once, so the report is immediate.
+    func testAnchorTrackingDoesNotWaitForAStylesheetThePolicyRefuses() async throws {
+        let spreadView = makeReflowableSpreadView()
+        spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
+        spreadView.layoutIfNeeded()
+        try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
+        let hostWindow = EPUBSpreadViewHosting.host(spreadView)
+        defer { hostWindow.isHidden = true }
+        try await installRefusedStylesheet(in: spreadView, documentExpression: "document")
+
+        let report = try await spreadView.webView.callAsyncJavaScript(
+            """
+            const anchor = document.createElement('p');
+            anchor.id = 'anchor-after-refused-stylesheet';
+            anchor.textContent = 'Anchor';
+            document.body.prepend(anchor);
+            const handler = webkit.messageHandlers.visibleAnchorChanged;
+            const reported = new Promise(resolve => {
+                handler.postMessage = message => resolve(message.anchorId);
+                setTimeout(() => resolve(null), 5000);
+            });
+            const start = performance.now();
+            window.readium.initAnchorTracking([anchor.id]);
+            const anchorId = await reported;
+            return { anchorId: anchorId, elapsed: performance.now() - start };
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? [String: Any]
+
+        XCTAssertEqual(report?["anchorId"] as? String, "anchor-after-refused-stylesheet")
+        let elapsed = try XCTUnwrap(report?["elapsed"] as? Double)
+        XCTAssertLessThan(elapsed, 700, "the first report waited for the refused stylesheet")
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: "document")
+    }
+
     func testUnavailableStylesheetUsesOneBudgetAndDoesNotPoisonReplacement() async throws {
         // Short for the allowance this test watches get SPENT — an unavailable
         // stylesheet never resolves, so the first initialization runs it out on

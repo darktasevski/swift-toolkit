@@ -352,6 +352,9 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
         const doc = \(document);
         \(click.setUp)
         const target = \(click.target);
+        if (target == null) {
+          return "missing target";
+        }
         let cancelledAtLink = null;
         const probe = (event) => { cancelledAtLink = event.defaultPrevented; };
         target.addEventListener(type, probe);
@@ -368,6 +371,10 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
             in: nil,
             contentWorld: .page
         )
+        // A target the document lacks (a frame that did not load) fails here, naming the click.
+        if result as? String == "missing target" {
+            XCTFail("\(click.name): its target is not in the document")
+        }
         return result as? Bool
     }
 }

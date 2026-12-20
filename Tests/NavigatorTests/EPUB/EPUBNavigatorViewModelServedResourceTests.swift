@@ -94,6 +94,26 @@ import XCTest
         }
     }
 
+    /// WebKit reads media in byte ranges; a partial response is served by its own path. Only a
+    /// resource of known length, such as a file, is served in ranges.
+    func testAPartialPublicationResponseCarriesTheContentSecurityPolicy() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("style.css")
+        try Data("p { margin: 0 } body { margin: 0 }".utf8).write(to: fileURL)
+        let viewModel = try makeViewModel(documents: [
+            ServedDocument(href: "style.css", mediaType: .css, resource: FileResource(file: XCTUnwrap(FileURL(url: fileURL)))),
+        ])
+        var request = try URLRequest(url: publicationURL("style.css", in: viewModel))
+        request.setValue("bytes=0-9", forHTTPHeaderField: "Range")
+
+        let response = try await respond(to: request, from: viewModel)
+
+        XCTAssertEqual(response.statusCode, 206)
+        XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Security-Policy"), Self.publicationContentSecurityPolicy)
+    }
+
     /// The asset route serves the navigator's own scripts and styles, which the policy would refuse.
     func testAnAssetResponseCarriesNoContentSecurityPolicy() async throws {
         let viewModel = makeViewModel(documents: [
@@ -350,6 +370,22 @@ import XCTest
         XCTAssertTrue(served.contains(#"<a id="svg-document" xlink:href="x-hearth-outbound:https://svg-document.example/">"#))
     }
 
+    /// HTML decodes a numeric reference that lacks its semicolon, and `&quot` before a `&`.
+    func testACharacterReferenceWithoutItsSemicolonIsDecoded() async throws {
+        let body = #"""
+        <iframe srcdoc="&#60a href=https://no-semicolon.example/&#62n&#60/a&#62"></iframe>
+        <iframe srcdoc="&lt;a href=&quot;https://legacy-quot.example/&quot&gt;q&lt;/a&gt;"></iframe>
+        """#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertEveryMention(of: "https://no-semicolon.example/", isWrappedIn: served)
+        assertEveryMention(of: "https://legacy-quot.example/", isWrappedIn: served)
+    }
+
     private func assertOutboundLinksWrapped(
         in served: String,
         plainStart: String = #"<a id="plain" href="#,
@@ -427,6 +463,23 @@ import XCTest
         XCTAssertTrue(served.contains(frame))
     }
 
+    /// `srcdoc` documents are followed eight deep; a frame in the eighth is served empty.
+    func testASrcdocDocumentNestedDeeperThanEightIsServedEmpty() async throws {
+        var document = #"<a href="https://depth-nine.example/">9</a>"#
+        document = #"<a href="https://depth-eight.example/">8</a>"# + Self.srcdocFrame(document)
+        for _ in 1 ... 7 {
+            document = Self.srcdocFrame(document)
+        }
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: Self.srcdocFrame(document))),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        assertEveryMention(of: "https://depth-eight.example/", isWrappedIn: served)
+        XCTAssertFalse(served.contains("depth-nine.example"), "the ninth document was served")
+    }
+
     /// An `<iframe>` in MathML is both a frame and a link: its attributes are rewritten in the order
     /// they are written.
     func testAFrameInMathMLHasItsHrefAndSrcdocRewrittenInOrder() async throws {
@@ -439,6 +492,15 @@ import XCTest
 
         assertEveryMention(of: "https://frame-href.example/", isWrappedIn: served)
         assertEveryMention(of: "https://frame-srcdoc.example/", isWrappedIn: served)
+    }
+
+    /// `<iframe srcdoc>` holding `document`, escaped as the attribute's parser expects.
+    private static func srcdocFrame(_ document: String) -> String {
+        let escaped = document
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+        return #"<iframe srcdoc=""# + escaped + #""></iframe>"#
     }
 
     /// `url` is in the served document, and only ever as the wrapped URL.
@@ -580,9 +642,13 @@ import XCTest
         }
 
         init(href: String, mediaType: MediaType, data: Data) {
+            self.init(href: href, mediaType: mediaType, resource: DataResource(data: data))
+        }
+
+        init(href: String, mediaType: MediaType, resource: Resource) {
             self.href = href
             self.mediaType = mediaType
-            resource = DataResource(data: data)
+            self.resource = resource
         }
 
         /// A document whose content is decided after the view model exists.
@@ -644,7 +710,14 @@ import XCTest
         to url: URL,
         from viewModel: EPUBNavigatorViewModel
     ) async throws -> HTTPURLResponse {
-        let task = RecordingSchemeTask(request: URLRequest(url: url))
+        try await respond(to: URLRequest(url: url), from: viewModel)
+    }
+
+    private func respond(
+        to request: URLRequest,
+        from viewModel: EPUBNavigatorViewModel
+    ) async throws -> HTTPURLResponse {
+        let task = RecordingSchemeTask(request: request)
         viewModel.server.webView(WKWebView(), start: task)
         try await EPUBSpreadViewHosting.waitUntil { task.isSettled }
         XCTAssertNil(task.error)
