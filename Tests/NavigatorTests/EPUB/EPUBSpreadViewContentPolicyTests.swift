@@ -115,15 +115,21 @@ final class EPUBSpreadViewContentPolicyTests: XCTestCase {
         for (name, refresh) in [("another document", "0;url=\(Self.facingHREF)"), ("the same document", "0")] {
             let chapter = #"<!doctype html><html><head><meta http-equiv="refresh" content="\#(refresh)"></head><body><p>Chapter</p></body></html>"#
             let fixture = makeFixture(layout: .reflowable, chapter: chapter)
-            let spreadView = EPUBReflowableSpreadView(viewModel: fixture.viewModel, spread: fixture.spread, scripts: [], animatedLoad: false)
+            let spreadView = EPUBReflowableSpreadView(
+                viewModel: fixture.viewModel,
+                spread: fixture.spread,
+                scripts: [EPUBSpreadViewHosting.mainFrameDocumentCounter],
+                animatedLoad: false
+            )
             spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
-            // The spread issued its load as it was made; a refresh would start a later generation.
             let issuedGeneration = spreadView.readiness.generation
             try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
 
             // The refresh is due at once; give WebKit time to act on it.
             try await ContinuousClock().sleep(for: .seconds(2))
 
+            let documentCount = try await EPUBSpreadViewHosting.mainFrameDocumentCount(in: spreadView)
+            XCTAssertEqual(documentCount, 1, "\(name): the refresh loaded")
             XCTAssertEqual(spreadView.readiness.generation, issuedGeneration, name)
             XCTAssertEqual(spreadView.webView.url?.lastPathComponent, Self.chapterHREF, name)
         }

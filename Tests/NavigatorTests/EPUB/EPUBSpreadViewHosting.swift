@@ -7,6 +7,7 @@
 @testable import ReadiumNavigator
 import ReadiumShared
 import UIKit
+import WebKit
 import XCTest
 
 /// Builds, hosts and waits for real spread views, for tests that drive a loaded WKWebView.
@@ -16,6 +17,23 @@ enum EPUBSpreadViewHosting {
 
     /// The resource both factories serve the chapter at.
     nonisolated static let chapterHREF = "chapter.html"
+
+    /// Counts the documents the main frame starts, in `window.name`, which a navigation within the
+    /// publication's origin keeps. Read with `mainFrameDocumentCount(in:)`.
+    static let mainFrameDocumentCounter = WKUserScript(
+        source: "window.name = String((Number(window.name) || 0) + 1);",
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+    )
+
+    static func mainFrameDocumentCount(in spreadView: EPUBSpreadView) async throws -> Int? {
+        try await spreadView.webView.callAsyncJavaScript(
+            "return Number(window.name);",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? Int
+    }
 
     /// A reflowable spread over a one-chapter publication whose `chapter.html` is `html`, framed as
     /// the suites that wait for a load off a window frame theirs: a web view with no size may not load.

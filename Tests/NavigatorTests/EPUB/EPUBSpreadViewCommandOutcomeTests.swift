@@ -996,11 +996,14 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
     /// The navigation policy admits no main-frame load but the one the spread issued, so a reload of
     /// the wrapper it did not issue is cancelled and the spread stays ready on its document.
     func testAFixedMainFrameReloadTheSpreadDidNotIssueIsCancelled() async throws {
-        let spreadView = makeFixedSpreadView(scripts: [WKUserScript(
-            source: "window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 0);",
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
-        )])
+        let spreadView = makeFixedSpreadView(scripts: [
+            WKUserScript(
+                source: "window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 0);",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ),
+            EPUBSpreadViewHosting.mainFrameDocumentCounter,
+        ])
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         spreadView.layoutIfNeeded()
         _ = try await initializeLoadedFixedSpread(spreadView)
@@ -1020,8 +1023,10 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             baseURL: spreadView.viewModel.publicationBaseURL.url
         )
 
-        // A load that started would begin a new generation at once; give WebKit time to start it.
+        // Give WebKit time to load it, were it admitted.
         try await ContinuousClock().sleep(for: .seconds(2))
+        let documentCount = try await EPUBSpreadViewHosting.mainFrameDocumentCount(in: spreadView)
+        XCTAssertEqual(documentCount, 1, "the reload loaded")
         XCTAssertEqual(spreadView.readiness.generation, firstGeneration)
         XCTAssertTrue(spreadView.readiness.isCommandReady)
     }
