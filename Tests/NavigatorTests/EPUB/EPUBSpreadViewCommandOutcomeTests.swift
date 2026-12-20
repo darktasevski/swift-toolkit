@@ -798,7 +798,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
 
         let outcome = try await initializeLoadedReflowableSpread(spreadView)
         let stylesheetReady = try await spreadView.webView.callAsyncJavaScript(
-            "return document.querySelector('link[href$=\"late.css\"]')?.sheet !== null;",
+            "const link = document.getElementById('late-stylesheet'); return link.getAttribute('href') === 'late.css' && link.sheet !== null;",
             arguments: [:],
             in: nil,
             contentWorld: .page
@@ -825,7 +825,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
 
         let outcome = try await initializeLoadedFixedSpread(spreadView)
         let stylesheetReady = try await spreadView.webView.callAsyncJavaScript(
-            "return document.querySelector('iframe').contentDocument.querySelector('link[href$=\"late.css\"]')?.sheet !== null;",
+            "const link = document.querySelector('iframe').contentDocument.getElementById('late-stylesheet'); return link.getAttribute('href') === 'late.css' && link.sheet !== null;",
             arguments: [:],
             in: nil,
             contentWorld: .page
@@ -1721,17 +1721,11 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             const targetDocument = \(documentExpression);
             const link = targetDocument.createElement('link');
             link.rel = 'stylesheet';
+            link.id = 'late-stylesheet';
             targetDocument.head.append(link);
-            let remainingFrames = 30;
-            const attachStylesheet = () => {
-                remainingFrames -= 1;
-                if (remainingFrames === 0) {
-                    link.href = 'late.css';
-                } else {
-                    requestAnimationFrame(attachStylesheet);
-                }
-            };
-            requestAnimationFrame(attachStylesheet);
+            // A clock delay: these tests make `requestAnimationFrame` a zero timeout, so a frame
+            // countdown delays nothing.
+            setTimeout(() => { link.href = 'late.css'; }, 1500);
             return link.sheet === null;
             """,
             arguments: [:],
