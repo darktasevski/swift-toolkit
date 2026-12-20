@@ -131,6 +131,12 @@ enum EPUBSpreadViewHosting {
         }
     }
 
+    /// Waits until the iframe holds the resource and the wrapper has finished loading it.
+    ///
+    /// The wrapper sets `readium.link` in the resource and posts `spreadLoaded` in one task, 100 ms
+    /// after the iframe loads. Until it has run, hosting the view would deliver that post and hand
+    /// the generation to `spreadDidLoad`, so a test initializing by hand would find it taken.
+    ///
     /// Liveness backstop, not a performance bound — see `waitUntil`. Setup, so
     /// an expiry is an environmental skip for the reasons `waitForDocumentLoad`
     /// documents.
@@ -143,7 +149,7 @@ enum EPUBSpreadViewHosting {
         let deadline = clock.now.advanced(by: .seconds(30))
         while clock.now < deadline {
             let loaded = try await spreadView.webView.callAsyncJavaScript(
-                "const frame = document.querySelector('iframe'); return frame?.contentDocument?.URL.includes(resourceHREF) === true && frame.contentDocument.readyState === 'complete';",
+                "const frame = document.querySelector('iframe'); return frame?.contentDocument?.URL.includes(resourceHREF) === true && frame.contentDocument.readyState === 'complete' && frame.contentWindow.readium?.link !== undefined;",
                 arguments: ["resourceHREF": resourceHREF],
                 in: nil,
                 contentWorld: .page
