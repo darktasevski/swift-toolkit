@@ -796,8 +796,9 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
 
-        try await scheduleDelayedStylesheet(in: spreadView, documentExpression: "document")
+        try await scheduleDelayedStylesheet(in: spreadView, documentExpression: "document", waitScope: "readium")
         let outcome = try await initializeLoadedReflowableSpread(spreadView)
+        try await assertWaitSawLateStylesheetPending(in: spreadView)
         let stylesheetReady = try await spreadView.webView.callAsyncJavaScript(
             "const link = document.getElementById('late-stylesheet'); return link.getAttribute('href') === 'late.css' && link.sheet !== null;",
             arguments: [:],
@@ -826,9 +827,11 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
 
         try await scheduleDelayedStylesheet(
             in: spreadView,
-            documentExpression: "document.querySelector('iframe').contentDocument"
+            documentExpression: "document.querySelector('iframe').contentDocument",
+            waitScope: "spread"
         )
         let outcome = try await initializeLoadedFixedSpread(spreadView)
+        try await assertWaitSawLateStylesheetPending(in: spreadView)
         let stylesheetReady = try await spreadView.webView.callAsyncJavaScript(
             "const link = document.querySelector('iframe').contentDocument.getElementById('late-stylesheet'); return link.getAttribute('href') === 'late.css' && link.sheet !== null;",
             arguments: [:],
@@ -1759,21 +1762,49 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
     /// Points the stylesheet `installDelayedStylesheet` added at `late.css` 1.5 s from now. Called
     /// just before initialization, so its wait starts with the stylesheet still pending. A clock
     /// delay: these tests make `requestAnimationFrame` a zero timeout, so a frame countdown delays
-    /// nothing.
+    /// nothing. `waitScope` is the global whose `isStylesheetSettled` the wait asks; it is wrapped
+    /// to record whether the wait ever saw this stylesheet pending.
     private func scheduleDelayedStylesheet(
         in spreadView: EPUBSpreadView,
-        documentExpression: String
+        documentExpression: String,
+        waitScope: String
     ) async throws {
         _ = try await spreadView.webView.callAsyncJavaScript(
             """
             const link = \(documentExpression).getElementById('late-stylesheet');
+            const scope = window[waitScope];
+            const isStylesheetSettled = scope.isStylesheetSettled;
+            window.lateStylesheetSeenPending = false;
+            scope.isStylesheetSettled = function (candidate, sources) {
+                const settled = isStylesheetSettled.call(this, candidate, sources);
+                if (candidate === link && !settled) {
+                    window.lateStylesheetSeenPending = true;
+                }
+                return settled;
+            };
             setTimeout(() => { link.href = 'late.css'; }, 1500);
             return true;
             """,
-            arguments: [:],
+            arguments: ["waitScope": waitScope],
             in: nil,
             contentWorld: .page
         )
+    }
+
+    /// The control for the late-stylesheet tests: a wait that started after the stylesheet loaded
+    /// would pass them without having waited.
+    private func assertWaitSawLateStylesheetPending(
+        in spreadView: EPUBSpreadView,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let seenPending = try await spreadView.webView.callAsyncJavaScript(
+            "return window.lateStylesheetSeenPending === true;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? Bool
+        XCTAssertEqual(seenPending, true, "Setup: the wait never saw the late stylesheet pending", file: file, line: line)
     }
 
     /// Links a stylesheet on a host outside the publication, which the publication's
