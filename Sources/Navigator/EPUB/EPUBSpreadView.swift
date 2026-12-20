@@ -1048,35 +1048,23 @@ extension EPUBSpreadView: WKScriptMessageHandler {
 }
 
 extension EPUBSpreadView: WKNavigationDelegate {
+    /// The navigation policy admits only the main-frame load `issueMainFrameLoad(of:_:)` started,
+    /// so every provisional navigation here is that one, and its generation has begun.
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard let navigation else { return }
-
-        if let record = currentMainFrameNavigation,
-           record.navigation === navigation
-        {
-            guard
-                record.generation == readiness.generation
-            else {
-                return
-            }
+        guard
+            let navigation,
+            currentMainFrameNavigation?.navigation !== navigation,
+            var issuingMainFrameNavigation,
+            issuingMainFrameNavigation.generation == readiness.generation
+        else {
             return
         }
-
-        if var issuingMainFrameNavigation {
-            guard issuingMainFrameNavigation.generation == readiness.generation else {
-                return
-            }
-            issuingMainFrameNavigation.provisionalNavigation = navigation
-            self.issuingMainFrameNavigation = issuingMainFrameNavigation
-            registerMainFrameNavigation(
-                navigation,
-                generation: issuingMainFrameNavigation.generation
-            )
-            return
-        }
-
-        let generation = beginMainFrameLoading()
-        registerMainFrameNavigation(navigation, generation: generation)
+        issuingMainFrameNavigation.provisionalNavigation = navigation
+        self.issuingMainFrameNavigation = issuingMainFrameNavigation
+        registerMainFrameNavigation(
+            navigation,
+            generation: issuingMainFrameNavigation.generation
+        )
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
