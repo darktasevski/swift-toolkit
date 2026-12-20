@@ -35,16 +35,3 @@ enum EPUBPublicationContentSecurityPolicy {
         ["\(scheme):", "data:"]
     }
 }
-
-extension EPUBSpreadView {
-    /// The publication's stylesheet sources, for the page's stylesheet waits.
-    var publicationStylesheetSources: [String]? {
-        viewModel.publicationStylesheetSources
-    }
-
-    /// `sources` as a script argument: `null` where no policy applies, which a stylesheet wait reads
-    /// as refusing nothing.
-    static func stylesheetSourcesArgument(_ sources: [String]?) -> Any {
-        sources.map { $0 as Any } ?? NSNull()
-    }
-}

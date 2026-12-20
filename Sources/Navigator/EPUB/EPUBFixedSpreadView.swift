@@ -269,19 +269,8 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     const cappedWait = new Promise(resolve => {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
-                    // A stylesheet the publication's Content-Security-Policy refuses never gets a
-                    // sheet, yet its load is over.
-                    const policyRefuses = link => {
-                        if (stylesheetSources === null) {
-                            return false;
-                        }
-                        try {
-                            return !stylesheetSources.includes(new URL(link.href).protocol);
-                        } catch {
-                            return false;
-                        }
-                    };
-                    const stylesheetSettled = link => link.sheet !== null || policyRefuses(link);
+                    // Defined once, in `Scripts/src/stylesheet-settlement.js`; the wrapper exposes it.
+                    const stylesheetSettled = link => spread.isStylesheetSettled(link, stylesheetSources);
                     const currentFramesAndDocuments = () => {
                         const frames = Array.from(document.querySelectorAll('iframe'));
                         const documents = frames.map(frame => frame.contentDocument);

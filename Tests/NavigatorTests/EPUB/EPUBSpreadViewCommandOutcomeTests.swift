@@ -879,38 +879,57 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
     }
 
     /// Anchor tracking waits for every stylesheet before its first report, and gives up only after
-    /// about 1.5 s. A stylesheet the policy refuses is settled at once, so the report is immediate.
+    /// about 1.5 s. Started by the spread's own initialization, it settles a stylesheet the policy
+    /// refuses at once, so the report is immediate.
     func testAnchorTrackingDoesNotWaitForAStylesheetThePolicyRefuses() async throws {
+        let anchorID = "anchor-after-refused-stylesheet"
         let spreadView = makeReflowableSpreadView()
+        let chapterURL = spreadView.spread.first.link.url(relativeTo: spreadView.viewModel.publicationBaseURL)
+        spreadView.viewModel.updateVisibleAnchorTargets([chapterURL.normalized.string: [anchorID]])
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         spreadView.layoutIfNeeded()
         try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
+        try await enableAnimationFrames(in: spreadView)
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
         try await installRefusedStylesheet(in: spreadView, documentExpression: "document")
-
-        let report = try await spreadView.webView.callAsyncJavaScript(
+        // Times the first report from the moment initialization starts anchor tracking.
+        _ = try await spreadView.webView.callAsyncJavaScript(
             """
             const anchor = document.createElement('p');
-            anchor.id = 'anchor-after-refused-stylesheet';
+            anchor.id = anchorID;
             anchor.textContent = 'Anchor';
             document.body.prepend(anchor);
+            const initAnchorTracking = window.readium.initAnchorTracking;
+            window.readium.initAnchorTracking = function () {
+                window.anchorTrackingStartedAt = performance.now();
+                return initAnchorTracking.apply(this, arguments);
+            };
             const handler = webkit.messageHandlers.visibleAnchorChanged;
-            const reported = new Promise(resolve => {
-                handler.postMessage = message => resolve(message.anchorId);
-                setTimeout(() => resolve(null), 5000);
+            window.firstAnchorReport = new Promise(resolve => {
+                handler.postMessage = message => resolve({
+                    anchorId: message.anchorId,
+                    elapsed: performance.now() - window.anchorTrackingStartedAt,
+                });
+                setTimeout(() => resolve(null), 10000);
             });
-            const start = performance.now();
-            window.readium.initAnchorTracking([anchor.id], stylesheetSources);
-            const anchorId = await reported;
-            return { anchorId: anchorId, elapsed: performance.now() - start };
+            return true;
             """,
-            arguments: ["stylesheetSources": EPUBSpreadView.stylesheetSourcesArgument(spreadView.publicationStylesheetSources)],
+            arguments: ["anchorID": anchorID],
+            in: nil,
+            contentWorld: .page
+        )
+
+        let outcome = try await initializeLoadedReflowableSpread(spreadView)
+        let report = try await spreadView.webView.callAsyncJavaScript(
+            "return await window.firstAnchorReport;",
+            arguments: [:],
             in: nil,
             contentWorld: .page
         ) as? [String: Any]
 
-        XCTAssertEqual(report?["anchorId"] as? String, "anchor-after-refused-stylesheet")
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertEqual(report?["anchorId"] as? String, anchorID)
         let elapsed = try XCTUnwrap(report?["elapsed"] as? Double)
         XCTAssertLessThan(elapsed, 700, "the first report waited for the refused stylesheet")
         try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: "document")

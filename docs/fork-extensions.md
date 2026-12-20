@@ -23,7 +23,7 @@ Adds an IntersectionObserver-driven "topmost visible anchor" reporter so omnibus
 | `Sources/Navigator/EPUB/EPUBNavigatorViewController.swift` | (1) `EPUBNavigatorDelegate` inheritance list adds `VisibleAnchorObservingNavigatorDelegate`. (2) Public class declaration adds `VisibleAnchorObservingNavigator` conformance. (3) New `visibleAnchorTargets:` init parameter (defaulted, source-compatible). (4) New `public func updateVisibleAnchorTargets(_:) async` orchestrator with `withTaskGroup` fan-out + `private func reinjectAnchorTracking(into:)` helper. (5) `EPUBSpreadViewDelegate.spreadView(_:visibleAnchorDidChange:)` impl bubbles to the navigator delegate. | Yes. |
 | `Sources/Navigator/EPUB/EPUBNavigatorViewModel.swift` | New `private var visibleAnchorTargets: [String: [String]]` cache + `func anchorIds(forResourceAt:)` accessor + `func updateVisibleAnchorTargets(_:)` mutator with cap enforcement. Both accessor and mutator route keys through `@_spi(Testing) public nonisolated static func pathOnlyKey(from:)` — strips `scheme://authority/` so the conformer can populate the cache using manifest-relative hrefs (the form `Chapter.startCfi`-equivalent state carries) while the fork's spread-load lookup uses `link.url(relativeTo: viewModel.publicationBaseURL)` (absolute `readium://…` URLs). Without symmetric stripping the lookup misses, `initAnchorTracking` is called with an empty list, and the IntersectionObserver never installs. Mirrors the host's `ReaderFeature.State.normalizedBaseKey(_:)`; the two implementations MUST stay byte-for-byte compatible. | Yes. |
 | `Sources/Navigator/EPUB/EPUBSpreadView.swift` | New `EPUBSpreadViewDelegate.spreadView(_:visibleAnchorDidChange:)` requirement + default no-op extension. | Yes. |
-| `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift` | (1) `registerJSMessages()` registers `visibleAnchorChanged`. (2) `private func visibleAnchorDidChange(_:Any)` decodes payload (delegating to `@_spi(Testing) public static decodeVisibleAnchorBody`). (3) `spreadDidLoad()` issues `readium.initAnchorTracking(anchorIds, stylesheetSources)` via `callAsyncJavaScript` after pagination-settle delay; three `Task.isCancelled` checkpoints between sleep / go / sleep phases. | Yes. |
+| `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift` | (1) `registerJSMessages()` registers `visibleAnchorChanged`. (2) `private func visibleAnchorDidChange(_:Any)` decodes payload (delegating to `@_spi(Testing) public static decodeVisibleAnchorBody`). (3) `spreadDidLoad()` issues `readium.initAnchorTracking(anchorIds, stylesheetSources)` through `initAnchorTracking(in:anchorIds:stylesheetSources:)` after pagination-settle delay; three `Task.isCancelled` checkpoints between sleep / go / sleep phases. | Yes. |
 | `Sources/Navigator/EPUB/Scripts/src/index-reflowable.js` | One-line `import "./anchor-tracking";`. | Yes. |
 | `Sources/Navigator/EPUB/Assets/Static/scripts/readium-{reflowable,fixed,fixed-wrapper-one,fixed-wrapper-two}.js` | Webpack-regenerated bundles. The fixed variants regenerate even though they don't import anchor-tracking — webpack's module-id counter is global. (See `docs/solutions/patterns/webpack-chunk-id-shift-sibling-bundles-20260508.md` in the host repo.) | Yes (build artifacts). |
 
@@ -501,9 +501,10 @@ makes for a link's host when the link is touched, which happens before the click
   `srcdoc` attribute holds gets the same rewrite, to eight levels; a deeper one is served empty.
 - **A refused stylesheet settles readiness.** A `<link>` the policy refuses never gets a `sheet`, so
   the waits that poll for one treat a stylesheet from outside the policy's stylesheet sources as
-  settled. Each wait is handed those sources from Swift, the list the header's `style-src` is built
-  from, so the two cannot disagree; a publication served from its own base URL carries no policy,
-  and its waits are handed `null`, which refuses nothing.
+  settled. One function, `isStylesheetSettled`, decides it for every wait. Each wait is handed those
+  sources from Swift, the list the header's `style-src` is built from, so the two cannot disagree; a
+  publication served from its own base URL carries no policy, and its waits are handed `null`, which
+  refuses nothing.
 
 Two limits. The rewrite reads bytes, so an 8-bit legacy encoding passes through it undecoded; a
 UTF-16 document is read as UTF-8 and written back in its own byte order, which drops an odd last
@@ -512,14 +513,17 @@ goes through `Resource.mapAsString` for Readium CSS after the rewrite, as it did
 
 | File | Change |
 | --- | --- |
-| `Sources/Navigator/EPUB/EPUBPublicationContentSecurityPolicy.swift` (new) | The header's value, from the scheme publication resources are served on, and `stylesheetSources(scheme:)`, the stylesheet sources its `style-src` names. An `EPUBSpreadView` extension gives the waits `publicationStylesheetSources` and `stylesheetSourcesArgument(_:)`, which passes `null` where no policy applies. |
+| `Sources/Navigator/EPUB/EPUBPublicationContentSecurityPolicy.swift` (new) | The header's value, from the scheme publication resources are served on, and `stylesheetSources(scheme:)`, the stylesheet sources its `style-src` names. |
+| `Sources/Navigator/EPUB/EPUBSpreadView+StylesheetSources.swift` (new) | `publicationStylesheetSources`; `stylesheetSourcesArgument(_:)`, which passes `null` where no policy applies; and `initAnchorTracking(in:anchorIds:stylesheetSources:)`, the one Swift call of `readium.initAnchorTracking`, whose sources parameter has no default. |
+| `Sources/Navigator/EPUB/Scripts/src/stylesheet-settlement.js` (new) | `isStylesheetSettled(link, stylesheetSources)`: the link has a sheet, or its URL's protocol is outside the sources. Imported by `anchor-tracking.js`, exposed as `readium.isStylesheetSettled` by `index-reflowable.js` and as `spread.isStylesheetSettled` by both `index-fixed-wrapper-*.js`. |
 | `Sources/Navigator/EPUB/EPUBSpreadView+NavigationAdmission.swift` (new) | `navigationAdmission(for:navigationType:isMainFrame:issuedMainFrameLoad:publicationBaseURL:)`, a pure function, and `navigationPolicy(for:)`, which makes the delegate calls. |
 | `Sources/Navigator/EPUB/EPUBServedDocumentRewrite.swift` (new) | The hint removal, the link wrap and the `srcdoc` recursion, over bytes. It reads an `href` as the page parser does: character references, `https:host`, backslashes, embedded tabs and newlines; and it reads comments and CDATA sections as the HTML or the XML parser does. Any URL with a host is wrapped, `file:` and the wrapper's own scheme included, because WebKit looks up the host of a touched link whatever its scheme. |
 | `Sources/Navigator/EPUB/EPUBOutboundLinkWrapper.swift` (new) | `unwrap(_:)`. A URL wrapped twice is unwrapped once. |
 | `Sources/Navigator/EPUB/WebViewServer.swift` (upstream file) | `serve(at:contentSecurityPolicy:handler:)`; the value rides on the `.resources` route and is set as a header in `respond`. |
 | `Sources/Navigator/EPUB/EPUBNavigatorViewModel.swift` (upstream file) | Passes the policy when it registers the publication route, and keeps its stylesheet sources in `publicationStylesheetSources` (nil for a publication with its own base URL); `serve(href:)` rewrites an HTML, XHTML or SVG document after repair and before Readium CSS, so the navigator's own links are never judged. |
 | `Sources/Navigator/EPUB/EPUBSpreadView.swift` (upstream file) | `issueMainFrameLoad(of:_:)` records the URL of the load the spread issues; `webView(_:decidePolicyFor:decisionHandler:)` calls the admission function with it and forgets it once admitted; a navigation with no target frame is judged as the main frame is. No other main-frame navigation starts, so the spread keeps no provisional-navigation callback: `issueMainFrameLoad` records the navigation WebKit returns. `lastClick` is `private(set)`. |
-| `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift`, `EPUBFixedSpreadView.swift`, `EPUBNavigatorViewController.swift` (upstream files), `Scripts/src/anchor-tracking.js` and the reflowable bundle | The refused-stylesheet rule, in each wait that polls `link.sheet`; each is passed the policy's stylesheet sources, and `readium.initAnchorTracking` takes them as its second argument. |
+| `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift`, `EPUBFixedSpreadView.swift`, `EPUBNavigatorViewController.swift` (upstream files), `Scripts/src/anchor-tracking.js` | Each wait that polls `link.sheet` asks `isStylesheetSettled`, passing the policy's stylesheet sources: the reflowable wait through `readium.`, the fixed wait through `spread.`, and `anchor-tracking.js` by import, so `readium.initAnchorTracking` takes the sources as its second argument. Both anchor-tracking starts, at spread load and at reinjection, go through `initAnchorTracking(in:anchorIds:stylesheetSources:)`. |
+| `Sources/Navigator/EPUB/Scripts/src/index-reflowable.js`, `index-fixed-wrapper-one.js`, `index-fixed-wrapper-two.js` (upstream files) and their bundles `readium-reflowable.js`, `readium-fixed-wrapper-one.js`, `readium-fixed-wrapper-two.js` | Expose `isStylesheetSettled` to the native waits; the bundles are re-emitted by `pnpm run bundle`. |
 | `Sources/Navigator/EPUB/EPUBSpreadView+ExternalLinkActivation.swift`, `EPUBSpreadView+LinkContextMenu.swift` | Unwrap the URL before the publication-base check. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewNavigationAdmissionTests.swift` (new) | 16 tests over the admission table. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewContentPolicyTests.swift` (new) | 5 hosted tests: no book script runs on a current, preloaded or rebuilt spread; a `srcdoc` frame loads under the policy with its content rewritten; a refresh in the main frame leaves the spread on its document; one-page and two-page fixed spreads still run the wrapper's script. |
@@ -530,8 +534,10 @@ Upstreamable: not as it stands. Upstream runs publication scripts, and the wrapp
 host app's. On a merge, keep the `contentSecurityPolicy` argument through `WebViewServer`'s
 `serve`, `.resources` and `respond`, the rewrite step's place in `serve(href:)` between repair and
 Readium CSS, the URL every `issueMainFrameLoad` call passes, the single `navigationAdmission` call in
-the navigation policy, the `stylesheetSettled` check in both spread views' stylesheet waits, and
-the `stylesheetSources` argument each of them and `readium.initAnchorTracking` receive.
+the navigation policy, the `isStylesheetSettled` call in both spread views' stylesheet waits and in
+`anchor-tracking.js`, its export from the reflowable and both fixed-wrapper entries, and the
+`stylesheetSources` argument each wait and `initAnchorTracking(in:anchorIds:stylesheetSources:)`
+receive.
 
 ## Upstream-rebase guidance
 

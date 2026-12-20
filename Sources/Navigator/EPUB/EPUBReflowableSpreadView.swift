@@ -371,11 +371,10 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                 ),
                 clock: stabilityBudget.clock
             ) { [webView, publicationStylesheetSources] in
-                try await webView.callAsyncJavaScript(
-                    "readium.initAnchorTracking(anchorIds, stylesheetSources);",
-                    arguments: ["anchorIds": anchorIds, "stylesheetSources": Self.stylesheetSourcesArgument(publicationStylesheetSources)],
-                    in: nil,
-                    contentWorld: .page
+                try await Self.initAnchorTracking(
+                    in: webView,
+                    anchorIds: anchorIds,
+                    stylesheetSources: publicationStylesheetSources
                 )
             }
         } catch is EPUBLocatorCommandWatchdog.Expired {
@@ -441,19 +440,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     const cappedWait = new Promise(resolve => {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
-                    // A stylesheet the publication's Content-Security-Policy refuses never gets a
-                    // sheet, yet its load is over.
-                    const policyRefuses = link => {
-                        if (stylesheetSources === null) {
-                            return false;
-                        }
-                        try {
-                            return !stylesheetSources.includes(new URL(link.href).protocol);
-                        } catch {
-                            return false;
-                        }
-                    };
-                    const stylesheetSettled = link => link.sheet !== null || policyRefuses(link);
+                    // Defined once, in `Scripts/src/stylesheet-settlement.js`.
+                    const stylesheetSettled = link => readium.isStylesheetSettled(link, stylesheetSources);
                     const stabilityWork = async () => {
                         while (beforeDeadline()) {
                             const stylesheetLinks = Array.from(

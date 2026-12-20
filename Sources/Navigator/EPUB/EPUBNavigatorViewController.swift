@@ -1374,14 +1374,10 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             return
         }
         do {
-            _ = try await spread.webView.callAsyncJavaScript(
-                "readium.initAnchorTracking(anchorIds, stylesheetSources);",
-                arguments: [
-                    "anchorIds": anchorIds,
-                    "stylesheetSources": EPUBSpreadView.stylesheetSourcesArgument(spread.publicationStylesheetSources),
-                ],
-                in: nil,
-                contentWorld: .page
+            try await EPUBSpreadView.initAnchorTracking(
+                in: spread.webView,
+                anchorIds: anchorIds,
+                stylesheetSources: spread.publicationStylesheetSources
             )
         } catch is CancellationError {
             return

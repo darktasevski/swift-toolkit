@@ -16,6 +16,8 @@
 // Closure-captured handles leak across rapid initAnchorTracking calls.
 // All `let` bindings declared up-front to avoid TDZ surprises when
 // scheduleEmit etc. are invoked synchronously from observer install.
+import { isStylesheetSettled } from "./stylesheet-settlement";
+
 let observer = null;
 let stylesheetPollInterval = null;
 let emitDebounceListener = null;
@@ -182,20 +184,8 @@ function scheduleEmit(anchorId) {
 // (host app's docs/ADR/0097-typographic-origin-correction.md).
 function whenStylesheetsApplied(stylesheetSources, callback) {
   const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]'));
-  // A stylesheet the publication's Content-Security-Policy refuses never gets a sheet, yet its
-  // load is over. `stylesheetSources` is the policy's list, from Swift; null where no policy applies.
-  const policyRefuses = (l) => {
-    if (stylesheetSources === null) {
-      return false;
-    }
-    try {
-      return !stylesheetSources.includes(new URL(l.href).protocol);
-    } catch {
-      return false;
-    }
-  };
   const allReady = () =>
-    links.every((l) => l.sheet !== null || policyRefuses(l));
+    links.every((l) => isStylesheetSettled(l, stylesheetSources));
   if (allReady()) {
     callback();
     return;
