@@ -110,7 +110,7 @@ final class EPUBSpreadViewContentPolicyTests: XCTestCase {
 
     /// A refresh is not the reader's: neither one to another document of the book nor one of the
     /// same document moves the spread off the document it loaded. Each would start a main-frame
-    /// navigation of its own, which a new readiness generation records.
+    /// document of its own, which the document count records.
     func testARefreshInTheMainFrameLeavesTheSpreadOnItsDocument() async throws {
         for (name, refresh) in [("another document", "0;url=\(Self.facingHREF)"), ("the same document", "0")] {
             let chapter = #"<!doctype html><html><head><meta http-equiv="refresh" content="\#(refresh)"></head><body><p>Chapter</p></body></html>"#
