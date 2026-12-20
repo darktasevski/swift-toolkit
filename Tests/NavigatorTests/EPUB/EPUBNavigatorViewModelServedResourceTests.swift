@@ -255,6 +255,19 @@ import XCTest
         XCTAssertTrue(served.contains(#"<a id="textarea" href="https://textarea.example/">"#))
     }
 
+    /// A special scheme reads a backslash before the query as a slash; inside the wrapper it would
+    /// be part of the host.
+    func testABackslashInALinkIsServedAsTheSlashItIsReadAs() async throws {
+        let body = #"<p><a id="backslash" href="https:\\backslash.example\a\b?q=\x#f\y">backslash</a></p>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        XCTAssertTrue(served.contains(#"<a id="backslash" href="x-hearth-outbound:https://backslash.example/a/b?q=\x#f\y">"#))
+    }
+
     /// The click bridge treats every MathML element with an `href` as a link, `<math>` included.
     func testALinkOnTheMathElementItselfIsWrapped() async throws {
         let body = #"<math xmlns="http://www.w3.org/1998/Math/MathML" href="https://math-element.example/"><mi>x</mi></math>"#

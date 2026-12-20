@@ -195,8 +195,9 @@ struct EPUBServedDocumentRewrite {
     ///
     /// The value is read the way the page's parsers read it: character references are decoded,
     /// leading spaces and embedded tabs and newlines are dropped, and `http:`, `https:`, `ws:`,
-    /// `wss:` and `ftp:` have a host however many slashes follow them. Only the scheme and its
-    /// slashes are rewritten; the rest of the value is served as written.
+    /// `wss:` and `ftp:` have a host however many slashes follow them. Only the scheme, its slashes
+    /// and the backslashes such a scheme reads as slashes are rewritten; the rest of the value is
+    /// served as written.
     private func wrapped(_ value: ArraySlice<UInt8>) -> [UInt8]? {
         var reader = ValueReader(value)
         reader.skipLeadingSpace()
@@ -222,6 +223,7 @@ struct EPUBServedDocumentRewrite {
                 }
             }
         }
+        let readsBackslashAsSlash = Self.specialSchemes.contains(urlScheme)
 
         var rest = value[reader.index...]
         while let last = rest.last, last <= 0x20 {
@@ -234,7 +236,16 @@ struct EPUBServedDocumentRewrite {
         if urlScheme == scheme, host.map(Self.lowercased) == authority {
             return nil
         }
-        return Self.wrapperScheme + [UInt8(ascii: ":")] + urlScheme + Array("://".utf8) + rest
+        var served = Array(rest)
+        if readsBackslashAsSlash {
+            // Inside the wrapper a backslash is no longer a separator, so it is written as the
+            // slash the page's parser reads it as, up to the query.
+            let pathEnd = served.firstIndex { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") } ?? served.endIndex
+            for index in served[..<pathEnd].indices where served[index] == UInt8(ascii: "\\") {
+                served[index] = UInt8(ascii: "/")
+            }
+        }
+        return Self.wrapperScheme + [UInt8(ascii: ":")] + urlScheme + Array("://".utf8) + served
     }
 
     // MARK: - Bytes
