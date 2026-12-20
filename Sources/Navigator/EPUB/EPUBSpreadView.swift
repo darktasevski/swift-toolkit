@@ -93,7 +93,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     let imageMenuBridge = EPUBImageMenuBridge()
     let publicationMenu = EPUBPublicationMenu()
 
-    private var lastClick: ClickEvent?
+    /// Read by `EPUBSpreadView+NavigationAdmission.swift`, which hands it over with an internal link.
+    private(set) var lastClick: ClickEvent?
 
     /// If YES, the content will be faded in once loaded.
     let animatedLoad: Bool
@@ -1105,22 +1106,14 @@ extension EPUBSpreadView: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        var policy: WKNavigationActionPolicy = .allow
-
-        if navigationAction.navigationType == .linkActivated {
-            if let url = navigationAction.request.url {
-                // Check if url is internal or external
-                if let relativeURL = viewModel.publicationBaseURL.relativize(url) {
-                    delegate?.spreadView(self, didTapOnInternalLink: relativeURL.string, clickEvent: lastClick)
-                } else {
-                    delegate?.spreadView(self, didTapOnExternalURL: url)
-                }
-
-                policy = .cancel
-            }
-        }
-
-        decisionHandler(policy)
+        let admission = Self.navigationAdmission(
+            for: navigationAction.request.url,
+            navigationType: navigationAction.navigationType,
+            // No target frame means a new window, which is judged as the main frame is.
+            isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
+            publicationBaseURL: viewModel.publicationBaseURL
+        )
+        decisionHandler(navigationPolicy(for: admission))
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

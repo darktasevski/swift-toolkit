@@ -836,6 +836,43 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertTrue(spreadView.readiness.isCommandReady)
     }
 
+    /// A stylesheet the publication's policy refuses never gets a `sheet`, yet its load is over.
+    func testReflowableInitializationSettlesAStylesheetThePolicyRefuses() async throws {
+        let spreadView = makeReflowableSpreadView()
+        spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
+        spreadView.layoutIfNeeded()
+        try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
+        try await enableAnimationFrames(in: spreadView)
+        try await installRefusedStylesheet(in: spreadView, documentExpression: "document")
+        let hostWindow = EPUBSpreadViewHosting.host(spreadView)
+        defer { hostWindow.isHidden = true }
+
+        let outcome = try await initializeLoadedReflowableSpread(spreadView)
+
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertTrue(spreadView.readiness.isCommandReady)
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: "document")
+    }
+
+    func testFixedInitializationSettlesAStylesheetThePolicyRefuses() async throws {
+        let spreadView = makeFixedSpreadView()
+        spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
+        spreadView.layoutIfNeeded()
+        try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
+        try await EPUBSpreadViewHosting.waitForFixedResourceLoad(in: spreadView)
+        try await enableAnimationFrames(in: spreadView)
+        let childDocument = "document.querySelector('iframe').contentDocument"
+        try await installRefusedStylesheet(in: spreadView, documentExpression: childDocument)
+        let hostWindow = EPUBSpreadViewHosting.host(spreadView)
+        defer { hostWindow.isHidden = true }
+
+        let outcome = try await initializeLoadedFixedSpread(spreadView)
+
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertTrue(spreadView.readiness.isCommandReady)
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: childDocument)
+    }
+
     func testUnavailableStylesheetUsesOneBudgetAndDoesNotPoisonReplacement() async throws {
         // Short for the allowance this test watches get SPENT — an unavailable
         // stylesheet never resolves, so the first initialization runs it out on
@@ -1659,6 +1696,54 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             contentWorld: .page
         ) as? Bool
         XCTAssertEqual(result, true)
+    }
+
+    /// Links a stylesheet on a host outside the publication, which the publication's
+    /// Content-Security-Policy refuses without contacting the host. Waits for the refusal.
+    private func installRefusedStylesheet(
+        in spreadView: EPUBSpreadView,
+        documentExpression: String
+    ) async throws {
+        let refused = try await spreadView.webView.callAsyncJavaScript(
+            """
+            const targetDocument = \(documentExpression);
+            const refusal = new Promise(resolve => {
+                targetDocument.addEventListener('securitypolicyviolation', event => resolve(event.blockedURI), { once: true });
+                setTimeout(() => resolve(null), 10000);
+            });
+            const link = targetDocument.createElement('link');
+            link.rel = 'stylesheet';
+            link.id = 'refused-stylesheet';
+            link.href = 'https://refused-stylesheet.invalid/remote.css';
+            targetDocument.head.append(link);
+            return await refusal;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? String
+        XCTAssertEqual(
+            refused,
+            "https://refused-stylesheet.invalid/remote.css",
+            "Setup: the publication's policy did not refuse the stylesheet"
+        )
+    }
+
+    /// The control for the two refused-stylesheet tests: readiness was reached without a `sheet`,
+    /// not because the stylesheet settled some other way.
+    private func assertRefusedStylesheetHasNoSheet(
+        in spreadView: EPUBSpreadView,
+        documentExpression: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let hasNoSheet = try await spreadView.webView.callAsyncJavaScript(
+            "return \(documentExpression).getElementById('refused-stylesheet').sheet === null;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? Bool
+        XCTAssertEqual(hasNoSheet, true, file: file, line: line)
     }
 
     private func makeLayoutStabilityCheckFail(in spreadView: EPUBSpreadView) async throws {

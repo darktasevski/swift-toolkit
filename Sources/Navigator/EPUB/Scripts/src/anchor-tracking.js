@@ -182,7 +182,18 @@ function scheduleEmit(anchorId) {
 // (host app's docs/ADR/0097-typographic-origin-correction.md).
 function whenStylesheetsApplied(callback) {
   const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]'));
-  const allReady = () => links.every((l) => l.sheet !== null);
+  // A stylesheet the publication's Content-Security-Policy refuses never gets a sheet, yet its
+  // load is over: the policy allows only the document's own scheme and `data:`.
+  const policyRefuses = (l) => {
+    try {
+      const protocol = new URL(l.href).protocol;
+      return protocol !== document.location.protocol && protocol !== "data:";
+    } catch {
+      return false;
+    }
+  };
+  const allReady = () =>
+    links.every((l) => l.sheet !== null || policyRefuses(l));
   if (allReady()) {
     callback();
     return;
