@@ -260,7 +260,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
             let result = try await EPUBLocatorCommandWatchdog.run(
                 until: EPUBLocatorOperationDeadline(expiringAt: deadline),
                 clock: stabilityBudget.clock
-            ) { [webView] in
+            ) { [webView, publicationStylesheetSources] in
                 try await webView.callAsyncJavaScript(
                     """
                     const absoluteDeadline = performance.now() + deadlineMilliseconds;
@@ -270,12 +270,10 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
                     // A stylesheet the publication's Content-Security-Policy refuses never gets a
-                    // sheet, yet its load is over: the policy allows only the document's own scheme
-                    // and `data:`.
+                    // sheet, yet its load is over.
                     const policyRefuses = link => {
                         try {
-                            const protocol = new URL(link.href).protocol;
-                            return protocol !== link.ownerDocument.location.protocol && protocol !== 'data:';
+                            return !stylesheetSources.includes(new URL(link.href).protocol);
                         } catch {
                             return false;
                         }
@@ -342,6 +340,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     """,
                     arguments: [
                         "deadlineMilliseconds": remainingMilliseconds,
+                        "stylesheetSources": publicationStylesheetSources,
                     ],
                     in: nil,
                     contentWorld: .page

@@ -896,11 +896,11 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
                 setTimeout(() => resolve(null), 5000);
             });
             const start = performance.now();
-            window.readium.initAnchorTracking([anchor.id]);
+            window.readium.initAnchorTracking([anchor.id], stylesheetSources);
             const anchorId = await reported;
             return { anchorId: anchorId, elapsed: performance.now() - start };
             """,
-            arguments: [:],
+            arguments: ["stylesheetSources": spreadView.publicationStylesheetSources],
             in: nil,
             contentWorld: .page
         ) as? [String: Any]
