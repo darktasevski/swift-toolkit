@@ -334,6 +334,22 @@ import XCTest
         XCTAssertTrue(served.contains(body))
     }
 
+    /// An SVG content document is served for WebKit to render and holds links of its own.
+    func testAnSVGDocumentServesItsOutboundLinksWrapped() async throws {
+        let svg = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <a id="svg-document" xlink:href="https://svg-document.example/"><text>svg</text></a>
+        </svg>
+        """#
+        let viewModel = makeViewModel(layout: .fixed, documents: [
+            ServedDocument(href: "page.svg", mediaType: .svg, content: svg),
+        ])
+
+        let served = try await served("page.svg", from: viewModel)
+
+        XCTAssertTrue(served.contains(#"<a id="svg-document" xlink:href="x-hearth-outbound:https://svg-document.example/">"#))
+    }
+
     private func assertOutboundLinksWrapped(
         in served: String,
         plainStart: String = #"<a id="plain" href="#,

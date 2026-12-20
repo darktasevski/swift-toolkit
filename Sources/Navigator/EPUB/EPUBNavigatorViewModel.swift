@@ -273,8 +273,10 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
                 await result.asyncMap { data in await repair(href, data) }
             }
         }
-        // After repair and before Readium CSS, so the navigator's own links are never judged.
-        if resolution.documentKind != .binary, let publicationBaseURL {
+        // After repair and before Readium CSS, so the navigator's own links are never judged. An
+        // SVG content document holds links too, though its kind is binary to the repair.
+        let isMarkup = resolution.documentKind != .binary || resolution.mediaType.matches(.svg)
+        if isMarkup, let publicationBaseURL {
             let rewrite = EPUBServedDocumentRewrite(
                 publicationBaseURL: publicationBaseURL,
                 isHTML: resolution.documentKind == .html
