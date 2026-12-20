@@ -126,6 +126,9 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
     private var currentMainFrameNavigation: MainFrameNavigationRecord?
     private var issuingMainFrameNavigation: IssuingMainFrameNavigation?
+    /// The URL of the main-frame load this spread issued and the navigation policy has not yet
+    /// admitted. The policy admits no other main-frame navigation but a link activation.
+    private var issuedMainFrameLoad: AnyURL?
 
     var isCommandReady: Bool {
         readiness.isCommandReady
@@ -306,14 +309,16 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     /// Told of the location transport's outcomes.
     func locationTransportDidReport(_ event: EPUBLocationTransportEvent) {}
 
-    /// Starts the generation before issuing an owned main-frame load. WebKit's
+    /// Starts the generation before issuing an owned main-frame load of `url`. WebKit's
     /// provisional-navigation callback then validates and associates the
     /// returned navigation identity without advancing the generation again.
     @discardableResult
     func issueMainFrameLoad(
+        of url: AnyURL,
         _ operation: () -> WKNavigation?
     ) -> WKNavigation? {
         let generation = beginMainFrameLoading()
+        issuedMainFrameLoad = url
         issuingMainFrameNavigation = IssuingMainFrameNavigation(
             generation: generation,
             provisionalNavigation: nil
@@ -1106,13 +1111,19 @@ extension EPUBSpreadView: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // No target frame means a new window, which is judged as the main frame is.
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         let admission = Self.navigationAdmission(
             for: navigationAction.request.url,
             navigationType: navigationAction.navigationType,
-            // No target frame means a new window, which is judged as the main frame is.
-            isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
+            isMainFrame: isMainFrame,
+            issuedMainFrameLoad: issuedMainFrameLoad,
             publicationBaseURL: viewModel.publicationBaseURL
         )
+        if isMainFrame, admission == .admit {
+            // Admitted once: a reload or a refresh of the same URL is the book's, not the spread's.
+            issuedMainFrameLoad = nil
+        }
         decisionHandler(navigationPolicy(for: admission))
     }
 

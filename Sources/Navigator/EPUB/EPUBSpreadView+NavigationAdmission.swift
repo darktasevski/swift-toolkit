@@ -25,10 +25,12 @@ extension EPUBSpreadView {
     ///
     /// - a link activation is never loaded; it is handed over as internal or external, after its
     ///   outbound wrapper comes off;
-    /// - a URL of the publication loads, in any frame;
+    /// - in the main frame, only the load the spread issued, `issuedMainFrameLoad`, loads. A
+    ///   refresh or a reload is the book's, not the reader's, so it would change the reader's
+    ///   place behind the navigator's back;
+    /// - in a child frame, a URL of the publication loads;
     /// - `about:blank` and a `blob:` load in a child frame only. The fixed-layout wrapper empties
-    ///   its iframe with the first and shows a bitmap page from the second; in the main frame
-    ///   either would replace the spread;
+    ///   its iframe with the first and shows a bitmap page from the second;
     /// - `about:srcdoc`, a book's `<iframe srcdoc>` document, loads in a child frame only. It
     ///   inherits the publication's policy, and its markup was rewritten with its parent's;
     /// - anything else is cancelled.
@@ -36,6 +38,7 @@ extension EPUBSpreadView {
         for url: URL?,
         navigationType: WKNavigationType,
         isMainFrame: Bool,
+        issuedMainFrameLoad: AnyURL?,
         publicationBaseURL: AbsoluteURL
     ) -> NavigationAdmission {
         guard let url else {
@@ -48,13 +51,15 @@ extension EPUBSpreadView {
             }
             return .externalLink(url)
         }
-        // The fixed-layout wrapper page loads as the base itself.
-        if publicationBaseURL.relativize(url) != nil || publicationBaseURL.isEquivalentTo(url) {
+        if isMainFrame {
+            return issuedMainFrameLoad?.isEquivalentTo(url) == true ? .admit : .cancel
+        }
+        if publicationBaseURL.relativize(url) != nil {
             return .admit
         }
         let isFrameDocument = ["about:blank", "about:srcdoc"].contains(url.absoluteString)
             || url.scheme?.lowercased() == "blob"
-        return isFrameDocument && !isMainFrame ? .admit : .cancel
+        return isFrameDocument ? .admit : .cancel
     }
 
     func navigationPolicy(for admission: NavigationAdmission) -> WKNavigationActionPolicy {

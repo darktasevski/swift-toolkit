@@ -108,6 +108,27 @@ final class EPUBSpreadViewContentPolicyTests: XCTestCase {
         ])
     }
 
+    /// A refresh is not the reader's: neither one to another document of the book nor one of the
+    /// same document moves the spread off the document it loaded. Each would start a main-frame
+    /// navigation of its own, which a new readiness generation records.
+    func testARefreshInTheMainFrameLeavesTheSpreadOnItsDocument() async throws {
+        for (name, refresh) in [("another document", "0;url=\(Self.facingHREF)"), ("the same document", "0")] {
+            let chapter = #"<!doctype html><html><head><meta http-equiv="refresh" content="\#(refresh)"></head><body><p>Chapter</p></body></html>"#
+            let fixture = makeFixture(layout: .reflowable, chapter: chapter)
+            let spreadView = EPUBReflowableSpreadView(viewModel: fixture.viewModel, spread: fixture.spread, scripts: [], animatedLoad: false)
+            spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
+            // The spread issued its load as it was made; a refresh would start a later generation.
+            let issuedGeneration = spreadView.readiness.generation
+            try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
+
+            // The refresh is due at once; give WebKit time to act on it.
+            try await ContinuousClock().sleep(for: .seconds(2))
+
+            XCTAssertEqual(spreadView.readiness.generation, issuedGeneration, name)
+            XCTAssertEqual(spreadView.webView.url?.lastPathComponent, Self.chapterHREF, name)
+        }
+    }
+
     /// The wrapper page evaluates into its iframe, whose document carries the policy.
     func testAOnePageFixedSpreadStillRunsTheWrappersScriptInItsPage() async throws {
         let fixture = makeFixture(layout: .fixed, chapter: "<!doctype html><html><body>Chapter</body></html>")

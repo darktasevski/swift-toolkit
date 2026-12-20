@@ -228,7 +228,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return
         }
         let url = viewModel.url(to: spread.first.link)
-        issueMainFrameLoad {
+        issueMainFrameLoad(of: url) {
             webView.load(URLRequest(url: url.url))
         }
     }

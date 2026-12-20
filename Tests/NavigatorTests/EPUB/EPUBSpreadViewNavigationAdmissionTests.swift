@@ -9,8 +9,9 @@ import ReadiumShared
 import WebKit
 import XCTest
 
-/// The navigation policy is an allowlist: the publication and the documents the navigator itself
-/// creates load, a link activation is handed over, and everything else is cancelled.
+/// The navigation policy is an allowlist: the load the spread issued, the publication in a child
+/// frame and the documents the navigator itself creates load, a link activation is handed over,
+/// and everything else is cancelled.
 @MainActor
 final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
     /// Built the way `WebViewServer.serve(at:handler:)` builds a publication base.
@@ -27,34 +28,50 @@ final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
     private func admission(
         _ url: String?,
         _ type: WKNavigationType,
-        mainFrame: Bool = true
+        mainFrame: Bool = true,
+        issued: String? = nil
     ) throws -> EPUBSpreadView.NavigationAdmission {
         let url = try url.map { try XCTUnwrap(URL(string: $0), "Setup: \($0) is not a URL") }
+        let issued = try issued.map { try XCTUnwrap(AnyURL(string: $0), "Setup: \($0) is not a URL") }
         return EPUBSpreadView.navigationAdmission(
             for: url,
             navigationType: type,
             isMainFrame: mainFrame,
+            issuedMainFrameLoad: issued,
             publicationBaseURL: base
         )
     }
 
     // MARK: - Admitted
 
-    func testAPublicationURLLoadsInEitherFrameForEveryAutomaticType() throws {
+    func testAPublicationURLLoadsInAChildFrameForEveryAutomaticType() throws {
         for type in automaticTypes {
-            for mainFrame in [true, false] {
-                XCTAssertEqual(
-                    try admission("readium://publication/chapter2.xhtml#note", type, mainFrame: mainFrame),
-                    .admit,
-                    "type \(type.rawValue), mainFrame \(mainFrame)"
-                )
-            }
+            XCTAssertEqual(
+                try admission("readium://publication/chapter2.xhtml#note", type, mainFrame: false),
+                .admit,
+                "type \(type.rawValue)"
+            )
+        }
+    }
+
+    /// A refresh to another document, or of the same one, would change the reader's place behind
+    /// the navigator's back. The spread's own load is the only main-frame load.
+    func testInTheMainFrameOnlyTheLoadTheSpreadIssuedLoads() throws {
+        let chapter = "readium://publication/chapter.xhtml"
+        for type in automaticTypes {
+            XCTAssertEqual(try admission(chapter, type, issued: chapter), .admit, "issued, type \(type.rawValue)")
+            XCTAssertEqual(
+                try admission("readium://publication/chapter2.xhtml", type, issued: chapter),
+                .cancel,
+                "another document, type \(type.rawValue)"
+            )
+            XCTAssertEqual(try admission(chapter, type), .cancel, "nothing issued, type \(type.rawValue)")
         }
     }
 
     /// The fixed-layout wrapper is loaded as an HTML string whose base is the publication base.
     func testTheWrapperLoadIsAdmitted() throws {
-        XCTAssertEqual(try admission("readium://publication/", .other), .admit)
+        XCTAssertEqual(try admission("readium://publication/", .other, issued: "readium://publication/"), .admit)
     }
 
     /// The wrapper empties its iframe with `about:blank` and shows a bitmap page from a `blob:`.

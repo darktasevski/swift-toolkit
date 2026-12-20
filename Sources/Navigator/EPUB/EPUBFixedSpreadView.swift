@@ -74,7 +74,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
             )
 
             // The publication's base URL is used to make sure we can access the resources through the iframe with JavaScript.
-            issueMainFrameLoad {
+            issueMainFrameLoad(of: viewModel.publicationBaseURL.anyURL) {
                 webView.loadHTMLString(
                     wrapperPage,
                     baseURL: viewModel.publicationBaseURL.url
