@@ -211,19 +211,15 @@ struct EPUBServedDocumentRewrite {
             guard let parsed = reader.consumeScheme() else { return nil }
             urlScheme = parsed
             if Self.specialSchemes.contains(urlScheme) {
-                while reader.consume(UInt8(ascii: "/")) || reader.consume(UInt8(ascii: "\\")) {}
+                while reader.consumeSlash() {}
+            } else if urlScheme == Self.file {
+                guard reader.consumeSlash(), reader.consumeSlash() else { return nil }
             } else {
-                guard
-                    urlScheme != Self.file,
-                    urlScheme != Self.wrapperScheme,
-                    reader.consume(UInt8(ascii: "/")),
-                    reader.consume(UInt8(ascii: "/"))
-                else {
-                    return nil
-                }
+                // The wrapper scheme included: `x-hearth-outbound://host` has a host too.
+                guard reader.consume(UInt8(ascii: "/")), reader.consume(UInt8(ascii: "/")) else { return nil }
             }
         }
-        let readsBackslashAsSlash = Self.specialSchemes.contains(urlScheme)
+        let readsBackslashAsSlash = Self.specialSchemes.contains(urlScheme) || urlScheme == Self.file
 
         var rest = value[reader.index...]
         while let last = rest.last, last <= 0x20 {
@@ -650,6 +646,11 @@ private struct ValueReader {
         }
         position = next + 1
         return true
+    }
+
+    /// Consumes a `/` or a `\`, which a special scheme reads alike.
+    mutating func consumeSlash() -> Bool {
+        consume(UInt8(ascii: "/")) || consume(UInt8(ascii: "\\"))
     }
 
     /// Consumes a URL scheme and its colon, and returns the scheme lowercased; `nil`, consuming

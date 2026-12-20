@@ -255,6 +255,26 @@ import XCTest
         XCTAssertTrue(served.contains(#"<a id="textarea" href="https://textarea.example/">"#))
     }
 
+    /// WebKit looks up the host of any touched link, whatever its scheme.
+    func testALinkWithAHostIsWrappedWhateverItsScheme() async throws {
+        let body = #"""
+        <p><a id="file" href="file://file-host.example/book.epub">file</a></p>
+        <p><a id="file-backslashes" href="file:\\file-backslashes.example\book.epub">file</a></p>
+        <p><a id="wrapper" href="x-hearth-outbound://wrapper-host.example/">wrapper</a></p>
+        <p><a id="local-file" href="file:///Users/reader/book.epub">local file</a></p>
+        """#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: body)),
+        ])
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        XCTAssertTrue(served.contains(#"<a id="file" href="x-hearth-outbound:file://file-host.example/book.epub">"#))
+        XCTAssertTrue(served.contains(#"<a id="file-backslashes" href="x-hearth-outbound:file://file-backslashes.example/book.epub">"#))
+        XCTAssertTrue(served.contains(#"<a id="wrapper" href="x-hearth-outbound:x-hearth-outbound://wrapper-host.example/">"#))
+        XCTAssertTrue(served.contains(#"<a id="local-file" href="file:///Users/reader/book.epub">"#), "a file URL with no host was wrapped")
+    }
+
     /// A special scheme reads a backslash before the query as a slash; inside the wrapper it would
     /// be part of the host.
     func testABackslashInALinkIsServedAsTheSlashItIsReadAs() async throws {
