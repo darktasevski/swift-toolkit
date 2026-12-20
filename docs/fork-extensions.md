@@ -479,6 +479,55 @@ Upstreamable: yes, none of it depends on the host app. On a merge, keep the `isC
 the `servingTasks` bookkeeping in `WebViewServer.webView(_:start:)`, and both `isClosed` guards in
 `PDFNavigatorViewController.openDocument(at:)`.
 
+## A publication contacts no outside host on its own (Reader app #3018)
+
+A publication's pages could reach the network before the reader chose to open anything: a script,
+a remote stylesheet or image, a resource hint, a frame or form navigation, and the lookup WebKit
+makes for a link's host when the link is touched, which happens before the click that
+`external-link-activation.js` cancels. Four things now stop that.
+
+- **A `Content-Security-Policy` on every publication response.** No script in the book starts, and
+  every load is limited to the publication's own scheme and `data:`. Asset responses carry none.
+  `'unsafe-eval'` stays for the fixed-layout wrapper, which evaluates into its iframe's page.
+- **The navigation policy is an allowlist.** A publication URL loads in any frame. `about:blank`,
+  `about:srcdoc` and `blob:` load in a child frame only: the fixed-layout wrapper uses the first and
+  the third, and a book's `<iframe srcdoc>` the second. A link activation is handed to the delegate.
+  Anything else is cancelled and nobody is told.
+- **A served HTML or XHTML document is rewritten.** A `<link>` resource hint naming an outside host
+  is removed. An outbound link is served as `x-hearth-outbound:` plus its absolute URL, which has no
+  host to look up, and the wrapper comes off once wherever a link URL reaches Swift. The markup a
+  `srcdoc` attribute holds gets the same rewrite, to eight levels; a deeper one is served empty.
+- **A refused stylesheet settles readiness.** A `<link>` the policy refuses never gets a `sheet`, so
+  the waits that poll for one treat a stylesheet on another scheme than the document's, `data:`
+  aside, as settled.
+
+Two limits. The rewrite reads bytes, so an 8-bit legacy encoding passes through it undecoded; a
+UTF-16 document is read as UTF-8 and written back in its own byte order, which drops an odd last
+byte and turns an unpaired surrogate into U+FFFD. And a reflowable document that is not UTF-8 still
+goes through `Resource.mapAsString` for Readium CSS after the rewrite, as it did before.
+
+| File | Change |
+| --- | --- |
+| `Sources/Navigator/EPUB/EPUBPublicationContentSecurityPolicy.swift` (new) | The header's value, from the scheme publication resources are served on. |
+| `Sources/Navigator/EPUB/EPUBSpreadView+NavigationAdmission.swift` (new) | `navigationAdmission(for:navigationType:isMainFrame:publicationBaseURL:)`, a pure function, and `navigationPolicy(for:)`, which makes the delegate calls. |
+| `Sources/Navigator/EPUB/EPUBServedDocumentRewrite.swift` (new) | The hint removal, the link wrap and the `srcdoc` recursion, over bytes. It reads an `href` as the page parser does: character references, `https:host`, embedded tabs and newlines. |
+| `Sources/Navigator/EPUB/EPUBOutboundLinkWrapper.swift` (new) | `unwrap(_:)`. A URL wrapped twice is unwrapped once. |
+| `Sources/Navigator/EPUB/WebViewServer.swift` (upstream file) | `serve(at:contentSecurityPolicy:handler:)`; the value rides on the `.resources` route and is set as a header in `respond`. |
+| `Sources/Navigator/EPUB/EPUBNavigatorViewModel.swift` (upstream file) | Passes the policy when it registers the publication route; `serve(href:)` rewrites a document after repair and before Readium CSS, so the navigator's own links are never judged. |
+| `Sources/Navigator/EPUB/EPUBSpreadView.swift` (upstream file) | `webView(_:decidePolicyFor:decisionHandler:)` calls the admission function; a navigation with no target frame is judged as the main frame is. `lastClick` is `private(set)`. |
+| `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift`, `EPUBFixedSpreadView.swift` (upstream files), `Scripts/src/anchor-tracking.js` and the reflowable bundle | The refused-stylesheet rule, in each wait that polls `link.sheet`. |
+| `Sources/Navigator/EPUB/EPUBSpreadView+ExternalLinkActivation.swift`, `EPUBSpreadView+LinkContextMenu.swift` | Unwrap the URL before the publication-base check. |
+| `Tests/NavigatorTests/EPUB/EPUBSpreadViewNavigationAdmissionTests.swift` (new) | 15 tests over the admission table. |
+| `Tests/NavigatorTests/EPUB/EPUBSpreadViewContentPolicyTests.swift` (new) | 4 hosted tests: no book script runs on a current, preloaded or rebuilt spread; a `srcdoc` frame loads under the policy with its content rewritten; one-page and two-page fixed spreads still run the wrapper's script. |
+| `Tests/NavigatorTests/EPUB/EPUBNavigatorViewModelServedResourceTests.swift`, `EPUBSpreadViewCommandOutcomeTests.swift`, `EPUBSpreadViewExternalLinkActivationTests.swift`, `EPUBSpreadViewLinkContextMenuTests.swift` | The header, the rewrite in each encoding, a refused stylesheet reaching readiness, and the unwrap at each entry. |
+| `Tests/NavigatorTests/EPUB/EPUBSpreadViewExternalLinkClickTests.swift` | Its fixture builds from the test's own page world what a book script used to build, since the policy stops a script in the chapter. |
+
+Upstreamable: not as it stands. Upstream runs publication scripts, and the wrapper's scheme is the
+host app's. On a merge, keep the `contentSecurityPolicy` argument through `WebViewServer`'s
+`serve`, `.resources` and `respond`, the rewrite step's place in `serve(href:)` between repair and
+Readium CSS, the single `navigationAdmission` call in the navigation policy, and
+`stylesheetSettled` in both spread views' stylesheet waits.
+
 ## Upstream-rebase guidance
 
 The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it takes 3.x releases and hotfixes as they ship, and adopting Readium 4.0 is its own piece of work at 4.0.0. When merging an upstream release tag into `fork-extensions`:
