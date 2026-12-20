@@ -255,6 +255,18 @@ import XCTest
         XCTAssertTrue(served.contains(#"<a id="textarea" href="https://textarea.example/">"#))
     }
 
+    /// The click bridge treats every MathML element with an `href` as a link, `<math>` included.
+    func testALinkOnTheMathElementItselfIsWrapped() async throws {
+        let body = #"<math xmlns="http://www.w3.org/1998/Math/MathML" href="https://math-element.example/"><mi>x</mi></math>"#
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.xhtml", mediaType: .xhtml, content: Self.xhtml(body: body)),
+        ])
+
+        let served = try await served("chapter.xhtml", from: viewModel)
+
+        assertEveryMention(of: "https://math-element.example/", isWrappedIn: served)
+    }
+
     private func assertOutboundLinksWrapped(
         in served: String,
         plainStart: String = #"<a id="plain" href="#,

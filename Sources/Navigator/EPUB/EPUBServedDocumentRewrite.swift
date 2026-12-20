@@ -103,7 +103,8 @@ struct EPUBServedDocumentRewrite {
                 continue
             }
             let isFrame = name == Self.iframe
-            let isLink = name == Self.a || name == Self.area || mathDepth > 0
+            // Every MathML element with an `href` is a link, `<math>` itself included.
+            let isLink = name == Self.a || name == Self.area || name == Self.math || mathDepth > 0
             // One pass in document order: `replace` takes ranges in ascending order.
             for attribute in tag.attributes {
                 guard let value = attribute.value else { continue }
