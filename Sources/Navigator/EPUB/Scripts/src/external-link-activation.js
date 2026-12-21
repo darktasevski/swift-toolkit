@@ -10,7 +10,8 @@
 // handed to the navigator in an `externalLinkActivated` message instead.
 //
 // The script runs in its own content world (`EPUBExternalLinkActivationBridge`), so a publication
-// script can neither redefine what it calls here nor post its message. Its listeners go on the
+// script, which runs only where the publication is served from its own base URL, can neither
+// redefine what it calls here nor post its message. Its listeners go on the
 // window, in the capture phase, as it runs at document start: no publication script has run yet,
 // so none of its handlers sees the click first, and one that handles an outbound link itself finds
 // the click already cancelled. A link inside a closed shadow root, an SVG `<use>` instance or a

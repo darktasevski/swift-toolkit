@@ -260,7 +260,10 @@ import WebKit
             with: urlSchemeTask,
             mediaType: mediaType,
             requestURL: requestURL,
-            contentSecurityPolicy: contentSecurityPolicy
+            contentSecurityPolicy: contentSecurityPolicy,
+            // The view model rewrites documents on the route it registers with a policy, and on
+            // no other.
+            statesCharset: contentSecurityPolicy != nil
         )
     }
 
@@ -290,11 +293,18 @@ import WebKit
         mediaType: MediaType?,
         requestURL: URL,
         allowCrossOrigin: Bool = false,
-        contentSecurityPolicy: String? = nil
+        contentSecurityPolicy: String? = nil,
+        statesCharset: Bool = false
     ) async {
+        // A document the served-document rewrite judges is answered whole, with the charset it
+        // was read in, which only the whole document tells.
+        let isJudgedDocument = statesCharset
+            && mediaType.flatMap(EPUBServedDocumentRewrite.Syntax.init(mediaType:)) != nil
+
         // Try to serve a byte range if the client requested one and the
         // resource length is known.
         if
+            !isJudgedDocument,
             let totalLength = await (try? resource.estimatedLength().get()).flatMap({ $0 }),
             let range = urlSchemeTask.request.byteRange(in: totalLength)
         {
@@ -313,6 +323,7 @@ import WebKit
         let result = await resource.read()
         switch result {
         case let .success(data):
+            let mediaType = isJudgedDocument ? mediaType.map { EPUBServedDocumentEncoding.stated(in: $0, for: data) } : mediaType
             await respond(urlSchemeTask, with: data, range: nil, totalLength: UInt64(data.count), mediaType: mediaType, url: requestURL, allowCrossOrigin: allowCrossOrigin, contentSecurityPolicy: contentSecurityPolicy)
         case let .failure(error):
             EPUBPageWorldLog.report(.resourceReadFailed, withholding: (requestURL, error))

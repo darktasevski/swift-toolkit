@@ -120,8 +120,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     }
 
     private var currentMainFrameNavigation: MainFrameNavigationRecord?
-    /// The URL of the main-frame load this spread issued and the navigation policy has not yet
-    /// admitted. The policy admits no other main-frame navigation but a link activation.
+    /// The URL of the main-frame load this spread issued, until that load's navigation starts. The
+    /// policy admits no other main-frame navigation but a link activation.
     private var issuedMainFrameLoad: AnyURL?
 
     var isCommandReady: Bool {
@@ -149,6 +149,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         self.stabilityBudget = stabilityBudget
 
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = viewModel.websiteDataStore
         config.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
         config.mediaTypesRequiringUserActionForPlayback = .all
 
@@ -315,6 +316,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         issuedMainFrameLoad = url
 
         guard let navigation = operation() else {
+            issuedMainFrameLoad = nil
             if readiness.fail(ifCurrent: generation) {
                 locatorCommandBridge.invalidateDocument()
             }
@@ -1055,6 +1057,16 @@ extension EPUBSpreadView: WKNavigationDelegate {
         EPUBPageWorldLog.report(.provisionalWebNavigationFailed, withholding: error)
     }
 
+    /// The current generation's load has started, so a later main-frame load of the same URL is a
+    /// reload or a refresh the book asked for, not the spread's. A load the spread superseded can
+    /// be asked about after the one that replaced it, so its admission leaves the URL admitted.
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard currentMainFrameGeneration(for: navigation) != nil else {
+            return
+        }
+        issuedMainFrameLoad = nil
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard currentMainFrameGeneration(for: navigation) != nil else {
             return
@@ -1063,20 +1075,23 @@ extension EPUBSpreadView: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        // No target frame means a new window, which is judged as the main frame is.
-        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-        let admission = Self.navigationAdmission(
+        decisionHandler(navigationPolicy(
             for: navigationAction.request.url,
             navigationType: navigationAction.navigationType,
+            // No target frame means a new window, which is judged as the main frame is.
+            isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true
+        ))
+    }
+
+    /// What the spread does with a navigation of `url`, given the load it issued.
+    func navigationPolicy(for url: URL?, navigationType: WKNavigationType, isMainFrame: Bool) -> WKNavigationActionPolicy {
+        navigationPolicy(for: Self.navigationAdmission(
+            for: url,
+            navigationType: navigationType,
             isMainFrame: isMainFrame,
             issuedMainFrameLoad: issuedMainFrameLoad,
             publicationBaseURL: viewModel.publicationBaseURL
-        )
-        if isMainFrame, admission == .admit {
-            // Admitted once: a reload or a refresh of the same URL is the book's, not the spread's.
-            issuedMainFrameLoad = nil
-        }
-        decisionHandler(navigationPolicy(for: admission))
+        ))
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

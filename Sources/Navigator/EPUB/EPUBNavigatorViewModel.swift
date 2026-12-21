@@ -7,6 +7,7 @@
 import Foundation
 import ReadiumShared
 import UIKit
+import WebKit
 
 protocol EPUBNavigatorViewModelDelegate: AnyObject {
     /// Applies a runtime CSS settings change (font family, theme, font size,
@@ -36,6 +37,10 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
     /// The server used to serve publication resources and static assets to
     /// the web view.
     let server: WebViewServer
+
+    /// The data store of every spread's web view. When the publication is served under the policy,
+    /// it is the navigator's own and has no route to a public host: its only proxy is the dead end.
+    let websiteDataStore: WKWebsiteDataStore
 
     /// Format sniffer used to infer the media type of resources served with
     /// the `server`.
@@ -128,7 +133,8 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
     convenience init(
         publication: Publication,
         readingOrder: ReadingOrder,
-        config: EPUBNavigatorViewController.Configuration
+        config: EPUBNavigatorViewController.Configuration,
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable
     ) {
         let assetsDirectory = Bundle.module.resourceURL!.fileURL!
             .appendingPath("Assets/Static", isDirectory: true)
@@ -145,7 +151,8 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             config: config,
             server: server,
             assetsBaseURL: assetsBaseURL,
-            formatSniffer: formatSniffer
+            formatSniffer: formatSniffer,
+            websiteDataStore: publication.baseURL == nil ? networkDeadEnd.dataStore() : .default()
         )
 
         if let url = publication.baseURL {
@@ -171,7 +178,8 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         config: EPUBNavigatorViewController.Configuration,
         server: WebViewServer,
         assetsBaseURL: any AbsoluteURL,
-        formatSniffer: FormatSniffer
+        formatSniffer: FormatSniffer,
+        websiteDataStore: WKWebsiteDataStore
     ) {
         var config = config
 
@@ -212,6 +220,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         self.server = server
         self.assetsBaseURL = assetsBaseURL
         self.formatSniffer = formatSniffer
+        self.websiteDataStore = websiteDataStore
 
         preferences = config.preferences
         settings = EPUBSettings(publication: publication, config: config)
@@ -267,26 +276,23 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         )
         // ADR-0145 (host fork): repair malformed XHTML well-formedness BEFORE CSS
         // injection. The policy's closed document kind requires repair for XHTML
-        // and HTML, and forbids it for binary resources. The closure runs inside
-        // TransformingResource, which the toolkit invokes off the main actor; the
-        // host's client hops via Task.detached for the blocking Rust call.
-        // Data-level so non-UTF-8 resources pass through unchanged.
+        // and HTML, and forbids it for binary resources. Data-level so non-UTF-8
+        // resources pass through unchanged. This closure and the rewrite's are
+        // `@Sendable`, so they run where the resource is read: a closure formed in
+        // this method would otherwise take the type's main-actor isolation.
         if resolution.documentKind.requiresCanonicalRepair,
            let repair = config.xhtmlRepairTransform
         {
-            resource = TransformingResource(resource) { result in
+            resource = TransformingResource(resource) { @Sendable result in
                 await result.asyncMap { data in await repair(href, data) }
             }
         }
-        // After repair and before Readium CSS, so the navigator's own links are never judged. An
-        // SVG content document holds links too, though its kind is binary to the repair.
-        let isMarkup = resolution.documentKind != .binary || resolution.mediaType.matches(.svg)
-        if isMarkup, let publicationBaseURL {
-            let rewrite = EPUBServedDocumentRewrite(
-                publicationBaseURL: publicationBaseURL,
-                isHTML: resolution.documentKind == .html
-            )
-            resource = TransformingResource(resource) { $0.map(rewrite.callAsFunction) }
+        // After repair and before Readium CSS, so the navigator's own links are never judged.
+        // Every media type WebKit renders as a document is judged, those the repair takes for
+        // binary (SVG and other XML) included.
+        if let syntax = EPUBServedDocumentRewrite.Syntax(mediaType: resolution.mediaType), let publicationBaseURL {
+            let rewrite = EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL, syntax: syntax)
+            resource = TransformingResource(resource) { @Sendable in $0.map(rewrite.callAsFunction) }
         }
         resource = injectReadiumCSS(in: resource, at: href)
         return (resource, resolution.mediaType)
