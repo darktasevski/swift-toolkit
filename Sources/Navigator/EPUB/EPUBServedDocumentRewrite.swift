@@ -67,14 +67,38 @@ struct EPUBServedDocumentRewrite {
     func callAsFunction(_ document: Data) -> Data {
         let bytes = [UInt8](document)
         if let utf16 = UTF16Document(bytes) {
-            return rewritten(utf16.utf8, depth: 0, syntax: syntax).map { Data(utf16.encoded($0)) } ?? document
+            return settled(utf16.utf8).map { Data(utf16.encoded($0)) } ?? document
         }
-        return rewritten(bytes, depth: 0, syntax: syntax).map { Data($0) } ?? document
+        return settled(bytes).map { Data($0) } ?? document
     }
 
     /// How deep `srcdoc` documents are followed. A deeper one is served empty, since its links
     /// would go unread.
     private static let maximumSrcdocDepth = 8
+
+    /// How many passes a document may take to settle before it is served empty.
+    private static let maximumPasses = 4
+
+    /// `input` rewritten until a pass finds nothing to change in it; `nil` when the first pass finds
+    /// nothing.
+    ///
+    /// A pass judges tags no parser opens, and an edit to one of them can change how a real tag
+    /// around it reads: a removed hint can take the real tag's closing quote with it. So a pass
+    /// reads the previous one's output, and only bytes in which it finds nothing are served. The
+    /// `srcdoc` budget spans every pass, and lets each pass read every depth's documents once.
+    private func settled(_ input: [UInt8]) -> [UInt8]? {
+        var srcdocBudget = Self.maximumPasses * Self.maximumSrcdocDepth * input.count
+        guard var current = rewritten(input, depth: 0, syntax: syntax, srcdocBudget: &srcdocBudget) else {
+            return nil
+        }
+        for _ in 1 ..< Self.maximumPasses {
+            guard let next = rewritten(current, depth: 0, syntax: syntax, srcdocBudget: &srcdocBudget) else {
+                return current
+            }
+            current = next
+        }
+        return []
+    }
 
     /// Bytes of the document to serve differently.
     private struct Edit {
@@ -83,7 +107,12 @@ struct EPUBServedDocumentRewrite {
     }
 
     /// `input` rewritten, or `nil` when it needs no rewrite.
-    private func rewritten(_ input: [UInt8], depth: Int, syntax: Syntax) -> [UInt8]? {
+    ///
+    /// - Parameter srcdocBudget: the bytes `srcdoc` documents may still be read for. Three
+    ///   overlapping tags can own one `srcdoc` at every depth, so without it a chapter's `srcdoc`
+    ///   documents could be read thousands of times over. Past it, a `srcdoc` is served empty, as
+    ///   one nested too deep is.
+    private func rewritten(_ input: [UInt8], depth: Int, syntax: Syntax, srcdocBudget: inout Int) -> [UInt8]? {
         var edits: [Edit] = []
         var index = 0
         // A terminator that is missing once is missing for every later construct too.
@@ -157,10 +186,8 @@ struct EPUBServedDocumentRewrite {
             for attribute in tag.attributes {
                 guard let value = attribute.value else { continue }
                 if input[attribute.name].map(Self.lowercased) == Self.srcdoc, let quoted = attribute.quotedValue {
-                    if depth >= Self.maximumSrcdocDepth {
-                        edits.append(Edit(range: quoted, bytes: Array("\"\"".utf8)))
-                    } else if let document = rewritten(CharacterReference.decoded(input[value]), depth: depth + 1, syntax: .html) {
-                        edits.append(Edit(range: quoted, bytes: Self.quotedAttributeValue(document)))
+                    if let served = servedSrcdoc(input[value], depth: depth, srcdocBudget: &srcdocBudget) {
+                        edits.append(Edit(range: quoted, bytes: served))
                     }
                 } else if Self.isHref(input[attribute.name]), let wrap = outboundWrap(of: input[value]) {
                     edits.append(contentsOf: wrap)
@@ -187,6 +214,20 @@ struct EPUBServedDocumentRewrite {
         }
         output.append(contentsOf: input[copied...])
         return output
+    }
+
+    /// The quoted value to serve for a `srcdoc` attribute holding `value` in a document at `depth`;
+    /// `nil` to serve it as written.
+    private func servedSrcdoc(_ value: ArraySlice<UInt8>, depth: Int, srcdocBudget: inout Int) -> [UInt8]? {
+        // Already what a `srcdoc` past a limit is served as, so a later pass leaves it alone.
+        guard !value.isEmpty else { return nil }
+        let empty = Array("\"\"".utf8)
+        guard depth < Self.maximumSrcdocDepth else { return empty }
+        let decoded = CharacterReference.decoded(value)
+        srcdocBudget -= decoded.count
+        guard srcdocBudget >= 0 else { return empty }
+        return rewritten(decoded, depth: depth + 1, syntax: .html, srcdocBudget: &srcdocBudget)
+            .map(Self.quotedAttributeValue)
     }
 
     // MARK: - Document type declaration

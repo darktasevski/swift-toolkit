@@ -1109,6 +1109,64 @@ import XCTest
         }
     }
 
+    /// Three tags in different quote states can each own a `srcdoc` holding the same document, at
+    /// every depth, so the documents a chapter holds could be read thousands of times over. Every
+    /// byte a `srcdoc` document is read for counts against a budget, and past it a `srcdoc` is
+    /// served empty, as one nested too deep is.
+    func testSrcdocDocumentsOwnedThriceAtEveryDepthCostOnePass() throws {
+        func escaped(_ document: String) -> String {
+            document
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+                .replacingOccurrences(of: "'", with: "&#39;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: " ", with: "&#32;")
+        }
+        var document = String(repeating: "x", count: 4000)
+        for _ in 1 ... 9 {
+            document = #"<a srcdoc="><b srcdoc='><c srcdoc="# + escaped(document) + #"'">"#
+        }
+        let rewrite = try EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL(), syntax: .html)
+
+        let elapsed = ContinuousClock().measure { _ = rewrite(Data(document.utf8)) }
+
+        XCTAssertLessThan(elapsed, .seconds(3))
+    }
+
+    /// The pass judges tags a parser may never open, and an edit to one of them can change how the
+    /// real tag around it reads: a removed hint takes the real closing quote with it, a re-quoted
+    /// `srcdoc` swaps quote characters, a slash for a backslash ends an attribute name. Only
+    /// bytes the pass finds nothing to change in are served.
+    func testAnEditToATagNoParserOpensServesNoLiveOutsideLink() async throws {
+        // Each row's text, so that serving nothing cannot pass.
+        let rows: [(String, MediaType, String, String)] = [
+            ("a removed hint", .html, Self.html(body: #"<a title="><link rel=preconnect href=https://e2.example/ q='"'> " href=https://evil.example/ >Tap here</a>"#), "Tap here"),
+            ("a re-quoted srcdoc", .html, Self.html(body: #"<a title='><s srcdoc="&#39; href=https://evil.example/ x=&#39; <a href=https://other.example/>">'>text</a>"#), ">text<"),
+            ("a slash for a backslash", .html, Self.html(body: #"<a title='><s href="https://x.example/' q\href=https://evil.example/ y="">text</a>"#), ">text<"),
+            ("a removed hint inside a hint", .html, Self.html(head: #"<link rel=preconnect title="><link rel=preconnect href=https://e2.example/ q='"'> " href=https://evil.example/ >"#, body: "<p>Chapter</p>"), "<p>Chapter</p>"),
+            ("a srcdoc in a well-formed XHTML chapter", .xhtml, Self.xhtml(body: #"<p>Chapter</p><iframe srcdoc="&lt;a title=&quot;>&lt;link rel=preconnect href=https://e2.example/ q='&quot;'> &quot; href=https://evil.example/ >Tap here&lt;/a>"/>"#), "<p>Chapter</p>"),
+            ("a removed hint in SVG", .svg, #"<svg xmlns="http://www.w3.org/2000/svg"><a title="><link rel=preconnect href=https://e2.example/ q='"'> " href="https://evil.example/"><text y="20">Tap</text></a></svg>"#, ">Tap<"),
+        ]
+        for (name, mediaType, content, text) in rows {
+            let href = mediaType == .svg ? "page.svg" : mediaType == .xhtml ? "page.xhtml" : "page.html"
+            let viewModel = makeViewModel(layout: .fixed, documents: [
+                ServedDocument(href: href, mediaType: mediaType, content: content),
+            ])
+
+            let served = try await served(href, from: viewModel)
+
+            XCTAssertTrue(served.contains(text), "\(name): the document was not served")
+            for host in ["https://evil.example/", "https://e2.example/", "https://other.example/"] {
+                XCTAssertEqual(
+                    served.components(separatedBy: host).count,
+                    served.components(separatedBy: "x-hearth-outbound:" + host).count,
+                    "\(name): \(host) is served unwrapped"
+                )
+            }
+        }
+    }
+
     private func publicationBaseURL() throws -> AbsoluteURL {
         let viewModel = makeViewModel(documents: [
             ServedDocument(href: "chapter.html", mediaType: .html, content: ""),
