@@ -588,13 +588,26 @@ import XCTest
     /// does not hold up the reader's interface. Fixed layout, so that no Readium CSS step, which
     /// does need the main actor, follows the rewrite.
     func testTheRewriteDoesNotWaitForTheMainActor() async throws {
+        try await assertAPageIsReadWhileTheMainActorIsHeld(config: .init())
+    }
+
+    /// Nor does the host's repair, which runs before the rewrite.
+    func testTheRepairDoesNotWaitForTheMainActor() async throws {
+        try await assertAPageIsReadWhileTheMainActorIsHeld(config: .init(xhtmlRepairTransform: { _, data in data }))
+    }
+
+    private func assertAPageIsReadWhileTheMainActorIsHeld(
+        config: EPUBNavigatorViewController.Configuration,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
         let viewModel = makeViewModel(layout: .fixed, documents: [
             ServedDocument(
                 href: "page.html",
                 mediaType: .html,
                 content: Self.html(body: #"<a href="https://plain.example/">plain</a>"#)
             ),
-        ])
+        ], config: config)
         let relativeHREF = try XCTUnwrap(RelativeURL(path: "page.html"))
         let optionalResponse = await viewModel.serve(href: relativeHREF)
         nonisolated(unsafe) let resource = try XCTUnwrap(optionalResponse).0
@@ -609,8 +622,8 @@ import XCTest
         let deadline = clock.now.advanced(by: .seconds(10))
         while read.withLock({ $0 }) == nil, clock.now < deadline {}
 
-        let data = try XCTUnwrap(read.withLock { $0 }, "the read waited for the main actor")
-        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("x-hearth-outbound:https://plain.example/"))
+        let data = try XCTUnwrap(read.withLock { $0 }, "the read waited for the main actor", file: file, line: line)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("x-hearth-outbound:https://plain.example/"), file: file, line: line)
     }
 
     /// The rewrite reads markup. Anything else is served byte for byte.
@@ -1060,9 +1073,9 @@ import XCTest
     }
 
     /// A `>` in a quoted value lets tags overlap, so a document built to make each read long, or to
-    /// have one `srcdoc` read from many tags, must still cost one pass. The bound is seconds where a pass
-    /// takes milliseconds and reading each tag to the end takes minutes.
-    func testADocumentBuiltToBeReadManyTimesCostsOnePass() throws {
+    /// have one `srcdoc` read from many tags, must cost no more than a few passes. The bound is
+    /// seconds where a pass takes milliseconds and reading each tag to the end takes minutes.
+    func testADocumentBuiltToBeReadManyTimesCostsAFewPasses() throws {
         let size = 64 * 1024
         func filled(with unit: String) -> String {
             String(repeating: unit, count: size / unit.utf8.count)
@@ -1111,7 +1124,70 @@ import XCTest
     /// every depth, so the documents a chapter holds could be read thousands of times over. Every
     /// byte a `srcdoc` document is read for counts against a budget, and past it a `srcdoc` is
     /// served empty, as one nested too deep is.
-    func testSrcdocDocumentsOwnedThriceAtEveryDepthCostOnePass() throws {
+    func testSrcdocDocumentsOwnedThriceAtEveryDepthCostAFewPasses() throws {
+        let rewrite = try EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL(), syntax: .html)
+        var served = Data()
+
+        let elapsed = ContinuousClock().measure {
+            served = rewrite(Data(Self.chapterWithSrcdocsOwnedThrice(around: String(repeating: "x", count: 4000)).utf8))
+        }
+
+        XCTAssertLessThan(elapsed, .seconds(3))
+        XCTAssertTrue(String(decoding: served, as: UTF8.self).contains("<p>Chapter</p>"), "the chapter was not served")
+    }
+
+    /// A `srcdoc` past the budget is not read, so it must not be served either.
+    func testASrcdocPastTheReadBudgetServesNoUnjudgedLink() throws {
+        let chapter = Self.chapterWithSrcdocsOwnedThrice(around: String(repeating: "x", count: 4000))
+            + Self.srcdocFrame(#"<a href="https://deep.example/">deep</a>"#)
+        let rewrite = try EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL(), syntax: .html)
+
+        let served = String(decoding: rewrite(Data(chapter.utf8)), as: UTF8.self)
+
+        XCTAssertTrue(served.contains("<p>Chapter</p>"), "the chapter was not served")
+        assertNoLiveMention(of: "https://deep.example/", in: served, "a srcdoc past the budget")
+    }
+
+    /// Re-quoting writes a bare `<` as `&lt;`, and each `srcdoc` around it escapes that again, so
+    /// three of them would serve it 12 times its size. What re-quoting writes counts against a
+    /// budget, and past it a `srcdoc` is served empty.
+    func testRequotingNestedSrcdocDocumentsDoesNotMultiplyTheChaptersSize() throws {
+        var document = #"<a href="https://deep.example/">deep</a>"# + String(repeating: "<", count: 256 * 1024)
+        for _ in 1 ... 3 {
+            let escaped = document
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+            document = #"<iframe srcdoc=""# + escaped + #""></iframe>"#
+        }
+        let chapter = Data(Self.html(body: "<p>Chapter</p>" + document).utf8)
+        let rewrite = try EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL(), syntax: .html)
+
+        let served = rewrite(chapter)
+
+        XCTAssertLessThan(served.count, 8 * chapter.count)
+        let text = String(decoding: served, as: UTF8.self)
+        XCTAssertTrue(text.contains("<p>Chapter</p>"), "the chapter was not served")
+        assertNoLiveMention(of: "https://deep.example/", in: text, "a srcdoc past the budget")
+    }
+
+    /// Each pass here removes one hint and so opens the next one. A document the passes do not
+    /// settle still holds one, and is served empty, in UTF-16 too.
+    func testADocumentThePassesDoNotSettleIsServedEmpty() throws {
+        let rewrite = try EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL(), syntax: .html)
+        func chapter(chainedHints: Int) -> String {
+            "<p>Chapter</p>" + String(repeating: "<", count: chainedHints)
+                + (1 ... chainedHints).map { "link rel=preconnect href=https://e\($0).example/>" }.joined()
+        }
+
+        XCTAssertEqual(rewrite(Data(chapter(chainedHints: 3).utf8)), Data("<p>Chapter</p>".utf8))
+        XCTAssertEqual(rewrite(Data(chapter(chainedHints: 4).utf8)), Data())
+        let mark: [UInt8] = [0xFF, 0xFE]
+        XCTAssertEqual(try rewrite(Self.utf16(chapter(chainedHints: 3), .utf16LittleEndian, mark)), try Self.utf16("<p>Chapter</p>", .utf16LittleEndian, mark))
+        XCTAssertEqual(try rewrite(Self.utf16(chapter(chainedHints: 4), .utf16LittleEndian, mark)), Data(mark))
+    }
+
+    /// A chapter whose `document` nine levels of `srcdoc` hold, each owned by three tags.
+    private static func chapterWithSrcdocsOwnedThrice(around document: String) -> String {
         func escaped(_ document: String) -> String {
             document
                 .replacingOccurrences(of: "&", with: "&amp;")
@@ -1121,15 +1197,28 @@ import XCTest
                 .replacingOccurrences(of: ">", with: "&gt;")
                 .replacingOccurrences(of: " ", with: "&#32;")
         }
-        var document = String(repeating: "x", count: 4000)
+        var document = document
         for _ in 1 ... 9 {
             document = #"<a srcdoc="><b srcdoc='><c srcdoc="# + escaped(document) + #"'">"#
         }
-        let rewrite = try EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL(), syntax: .html)
+        return "<p>Chapter</p>" + document
+    }
 
-        let elapsed = ContinuousClock().measure { _ = rewrite(Data(document.utf8)) }
-
-        XCTAssertLessThan(elapsed, .seconds(3))
+    /// Every mention of `url` in the served document is the wrapped URL. There may be none.
+    private func assertNoLiveMention(
+        of url: String,
+        in served: String,
+        _ name: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(
+            served.components(separatedBy: url).count,
+            served.components(separatedBy: "x-hearth-outbound:" + url).count,
+            "\(name): \(url) is served unwrapped",
+            file: file,
+            line: line
+        )
     }
 
     /// The pass judges tags a parser may never open, and an edit to one of them can change how the
@@ -1156,11 +1245,7 @@ import XCTest
 
             XCTAssertTrue(served.contains(text), "\(name): the document was not served")
             for host in ["https://evil.example/", "https://e2.example/", "https://other.example/"] {
-                XCTAssertEqual(
-                    served.components(separatedBy: host).count,
-                    served.components(separatedBy: "x-hearth-outbound:" + host).count,
-                    "\(name): \(host) is served unwrapped"
-                )
+                assertNoLiveMention(of: host, in: served, name)
             }
         }
     }
@@ -1214,7 +1299,8 @@ import XCTest
 
     private func makeViewModel(
         layout: ReadiumShared.Layout = .reflowable,
-        documents: [ServedDocument]
+        documents: [ServedDocument],
+        config: EPUBNavigatorViewController.Configuration = .init()
     ) -> EPUBNavigatorViewModel {
         let links = documents.map { Link(href: $0.href, mediaType: $0.mediaType) }
         let readingOrder = links.filter { $0.mediaType?.isHTML == true }
@@ -1228,7 +1314,7 @@ import XCTest
                 SingleResourceContainer(resource: $0.resource, at: RelativeURL(path: $0.href)!.anyURL)
             })
         )
-        return EPUBNavigatorViewModel(publication: publication, readingOrder: readingOrder, config: .init())
+        return EPUBNavigatorViewModel(publication: publication, readingOrder: readingOrder, config: config)
     }
 
     private func publicationURL(_ href: String, in viewModel: EPUBNavigatorViewModel) throws -> URL {

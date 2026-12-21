@@ -278,8 +278,8 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         // injection. The policy's closed document kind requires repair for XHTML
         // and HTML, and forbids it for binary resources. Data-level so non-UTF-8
         // resources pass through unchanged. This closure and the rewrite's are
-        // `@Sendable`, so they run where the resource is read: one formed here
-        // would otherwise take this type's main-actor isolation.
+        // `@Sendable`, so they run where the resource is read: a closure formed in
+        // this method would otherwise take the type's main-actor isolation.
         if resolution.documentKind.requiresCanonicalRepair,
            let repair = config.xhtmlRepairTransform
         {
@@ -288,8 +288,8 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             }
         }
         // After repair and before Readium CSS, so the navigator's own links are never judged.
-        // Every media type WebKit renders as a document is judged, though most are binary to the
-        // repair.
+        // Every media type WebKit renders as a document is judged, those the repair takes for
+        // binary (SVG and other XML) included.
         if let syntax = EPUBServedDocumentRewrite.Syntax(mediaType: resolution.mediaType), let publicationBaseURL {
             let rewrite = EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL, syntax: syntax)
             resource = TransformingResource(resource) { @Sendable in $0.map(rewrite.callAsFunction) }

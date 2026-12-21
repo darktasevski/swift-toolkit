@@ -16,17 +16,20 @@ import ReadiumShared
 ///   `EPUBOutboundLinkWrapper.unwrap(_:)` takes the wrapper off wherever a link URL reaches Swift;
 /// - the markup a `srcdoc` attribute holds is a document of its own, and gets the same treatment.
 ///
-/// The pass never decides where markup is not. An XML document is read by XML's grammar, which
+/// A pass never decides where markup is not. An XML document is read by XML's grammar, which
 /// says exactly where a comment, a CDATA section and a processing instruction end, and it is
 /// served without its internal subset. An HTML document has no skipped spans: every tag a parser
-/// can open is judged, wherever the HTML parser would have read it as text. That is a `<` and a
-/// letter outside an earlier tag still open, one with no `>` yet. An `href` is judged on every
+/// can open is judged, wherever the HTML parser would have read it as text. A tag opens at a `<`
+/// and a letter, unless a tag opened earlier has had no `>` yet. An `href` is judged on every
 /// element, since which elements are links depends on their namespace.
 ///
-/// It reads the bytes as markup without decoding them: every character it acts on is ASCII, so the
-/// rest of the document passes through untouched in any ASCII-compatible encoding. A UTF-16
-/// document is read as UTF-8 and written back in its own byte order. `EPUBServedDocumentEncoding`
-/// names the encoding the bytes were read in, which the server states in its response.
+/// Only a document in which a pass finds nothing to rewrite is served. One that does not settle is
+/// served empty, and so is a `srcdoc` nested too deep or past its budget.
+///
+/// Every character a pass acts on is ASCII, so a document in any ASCII-compatible encoding is read
+/// as its bytes, and the rest of it passes through untouched. A UTF-16 document is converted to
+/// UTF-8, and written back in its own byte order. `EPUBServedDocumentEncoding` names the encoding
+/// the document was read in, which the server states in its response.
 struct EPUBServedDocumentRewrite {
     /// The grammar a served document is read by.
     enum Syntax {
@@ -79,15 +82,32 @@ struct EPUBServedDocumentRewrite {
     /// How many passes a document may take to settle before it is served empty.
     private static let maximumPasses = 4
 
-    /// `input` rewritten until a pass finds nothing to change in it; `nil` when the first pass finds
-    /// nothing.
+    /// The bytes `srcdoc` documents may still be read and written for, over every pass. A `srcdoc`
+    /// past either limit is served empty, as one nested too deep is.
+    private struct SrcdocBudget {
+        /// Three overlapping tags can own one `srcdoc` at every depth, so without a limit a
+        /// chapter's `srcdoc` documents could be read thousands of times over. Enough for each
+        /// pass to read every depth of the chapter once.
+        var toRead: Int
+        /// Re-quoting a `srcdoc` escapes what the chapter wrote bare, once for each `srcdoc`
+        /// around it, so without a limit a chapter could be served 32 times its size. Enough to
+        /// write every depth of the chapter once, and for a small chapter to grow by any amount.
+        var toWrite: Int
+
+        init(chapterSize: Int) {
+            toRead = maximumPasses * maximumSrcdocDepth * chapterSize
+            toWrite = maximumSrcdocDepth * chapterSize + 1024 * 1024
+        }
+    }
+
+    /// `input` rewritten until a pass finds nothing to change in it: `nil` when the first pass finds
+    /// nothing, empty when the last one still finds something.
     ///
     /// A pass judges tags no parser opens, and an edit to one of them can change how a real tag
     /// around it reads: a removed hint can take the real tag's closing quote with it. So a pass
-    /// reads the previous one's output, and only bytes in which it finds nothing are served. The
-    /// `srcdoc` budget spans every pass, and lets each pass read every depth's documents once.
+    /// reads the previous one's output, and only bytes in which it finds nothing are served.
     private func settled(_ input: [UInt8]) -> [UInt8]? {
-        var srcdocBudget = Self.maximumPasses * Self.maximumSrcdocDepth * input.count
+        var srcdocBudget = SrcdocBudget(chapterSize: input.count)
         guard var current = rewritten(input, depth: 0, syntax: syntax, srcdocBudget: &srcdocBudget) else {
             return nil
         }
@@ -107,13 +127,12 @@ struct EPUBServedDocumentRewrite {
     }
 
     /// `input` rewritten, or `nil` when it needs no rewrite.
-    ///
-    /// - Parameter srcdocBudget: the bytes `srcdoc` documents may still be read for. Three
-    ///   overlapping tags can own one `srcdoc` at every depth, so without it a chapter's `srcdoc`
-    ///   documents could be read thousands of times over. Past it, a `srcdoc` is served empty, as
-    ///   one nested too deep is.
-    private func rewritten(_ input: [UInt8], depth: Int, syntax: Syntax, srcdocBudget: inout Int) -> [UInt8]? {
+    private func rewritten(_ input: [UInt8], depth: Int, syntax: Syntax, srcdocBudget: inout SrcdocBudget) -> [UInt8]? {
         var edits: [Edit] = []
+        // `input` with the slashes a wrapped URL reads its backslashes as. They change no length,
+        // so they are written in place: a value can hold millions, and an edit each would cost
+        // many times the document.
+        var slashed = input
         var index = 0
         // A terminator that is missing once is missing for every later construct too.
         var hasNoCommentEnd = false
@@ -189,8 +208,13 @@ struct EPUBServedDocumentRewrite {
                     if let served = servedSrcdoc(input[value], depth: depth, srcdocBudget: &srcdocBudget) {
                         edits.append(Edit(range: quoted, bytes: served))
                     }
-                } else if Self.isHref(input[attribute.name]), let wrap = outboundWrap(of: input[value]) {
-                    edits.append(contentsOf: wrap)
+                } else if Self.isHref(input[attribute.name]), let url = outsideURL(in: input[value]) {
+                    edits.append(contentsOf: wrap(url, in: value))
+                    if let path = url.backslashedPath {
+                        for index in path where input[index] == UInt8(ascii: "\\") {
+                            slashed[index] = UInt8(ascii: "/")
+                        }
+                    }
                 }
             }
         }
@@ -199,35 +223,37 @@ struct EPUBServedDocumentRewrite {
             return nil
         }
         // Tags are judged where they overlap, so edits can too. The one that starts first wins:
-        // it removes the bytes the other is in, rewrites them as a document of its own, or is
-        // the same edit made twice.
+        // it removes the bytes the other is in, or rewrites them as a document of its own.
         edits.sort { ($0.range.lowerBound, $1.range.upperBound) < ($1.range.lowerBound, $0.range.upperBound) }
         var output: [UInt8] = []
         output.reserveCapacity(input.count + 256)
         var copied = 0
-        var applied: Range<Int>?
-        for edit in edits where edit.range.lowerBound >= copied && edit.range != applied {
-            output.append(contentsOf: input[copied ..< edit.range.lowerBound])
+        for edit in edits where edit.range.lowerBound >= copied {
+            output.append(contentsOf: slashed[copied ..< edit.range.lowerBound])
             output.append(contentsOf: edit.bytes)
             copied = edit.range.upperBound
-            applied = edit.range
         }
-        output.append(contentsOf: input[copied...])
+        output.append(contentsOf: slashed[copied...])
         return output
     }
 
     /// The quoted value to serve for a `srcdoc` attribute holding `value` in a document at `depth`;
     /// `nil` to serve it as written.
-    private func servedSrcdoc(_ value: ArraySlice<UInt8>, depth: Int, srcdocBudget: inout Int) -> [UInt8]? {
+    private func servedSrcdoc(_ value: ArraySlice<UInt8>, depth: Int, srcdocBudget: inout SrcdocBudget) -> [UInt8]? {
         // Already what a `srcdoc` past a limit is served as, so a later pass leaves it alone.
         guard !value.isEmpty else { return nil }
         let empty = Array("\"\"".utf8)
         guard depth < Self.maximumSrcdocDepth else { return empty }
         let decoded = CharacterReference.decoded(value)
-        srcdocBudget -= decoded.count
-        guard srcdocBudget >= 0 else { return empty }
-        return rewritten(decoded, depth: depth + 1, syntax: .html, srcdocBudget: &srcdocBudget)
-            .map(Self.quotedAttributeValue)
+        srcdocBudget.toRead -= decoded.count
+        guard srcdocBudget.toRead >= 0 else { return empty }
+        guard let document = rewritten(decoded, depth: depth + 1, syntax: .html, srcdocBudget: &srcdocBudget) else {
+            return nil
+        }
+        // Counted before it is built, so that a value past the budget is never held.
+        srcdocBudget.toWrite -= document.reduce(2) { $0 + (Self.escaped($1)?.utf8CodeUnitCount ?? 1) }
+        guard srcdocBudget.toWrite >= 0 else { return empty }
+        return Self.quotedAttributeValue(document)
     }
 
     // MARK: - Document type declaration
@@ -302,7 +328,7 @@ struct EPUBServedDocumentRewrite {
                 let relations = CharacterReference.decoded(input[value]).map(Self.lowercased).split(whereSeparator: Self.isASCIIWhitespace)
                 isHint = isHint || relations.contains { Self.hintRelations.contains(Array($0)) }
             } else if name == Self.href {
-                isOutside = isOutside || outboundWrap(of: input[value]) != nil
+                isOutside = isOutside || outsideURL(in: input[value]) != nil
             }
         }
         return isHint && isOutside
@@ -339,15 +365,24 @@ struct EPUBServedDocumentRewrite {
     private static let specialSchemes: Set<[UInt8]> = ["http", "https", "ws", "wss", "ftp"]
         .reduce(into: []) { $0.insert(Array($1.utf8)) }
 
-    /// The edits that wrap the URL attribute value `value`, when the URL names a host other than
-    /// the publication's; `nil` when it names none, or the publication's.
+    /// A URL attribute value that names a host other than the publication's.
+    private struct OutsideURL {
+        /// Lowercased.
+        let scheme: [UInt8]
+        /// What follows the scheme and its slashes, without trailing spaces.
+        let rest: Range<Int>
+        /// The part of `rest` in which the scheme reads a backslash as a slash, up to the query;
+        /// `nil` for a scheme that does not. Inside the wrapper a backslash is no longer a
+        /// separator, so it is served as the slash.
+        let backslashedPath: Range<Int>?
+    }
+
+    /// The outside URL `value` holds; `nil` when it names no host, or the publication's.
     ///
     /// The value is read the way the page's parsers read it: character references are decoded,
     /// leading spaces and embedded tabs and newlines are dropped, and `http:`, `https:`, `ws:`,
-    /// `wss:` and `ftp:` have a host however many slashes follow them. Only the scheme, its slashes
-    /// and the backslashes such a scheme reads as slashes are rewritten; the rest of the value is
-    /// served as written, so that a tag judged inside the value keeps its own edits.
-    private func outboundWrap(of value: ArraySlice<UInt8>) -> [Edit]? {
+    /// `wss:` and `ftp:` have a host however many slashes follow them.
+    private func outsideURL(in value: ArraySlice<UInt8>) -> OutsideURL? {
         var reader = ValueReader(value)
         reader.skipLeadingSpace()
 
@@ -368,7 +403,6 @@ struct EPUBServedDocumentRewrite {
                 guard reader.consume(UInt8(ascii: "/")), reader.consume(UInt8(ascii: "/")) else { return nil }
             }
         }
-        let readsBackslashAsSlash = Self.specialSchemes.contains(urlScheme) || urlScheme == Self.file
 
         var rest = value[reader.index...]
         while let last = rest.last, last <= 0x20 {
@@ -381,20 +415,25 @@ struct EPUBServedDocumentRewrite {
         if urlScheme == scheme, host.map(Self.lowercased) == authority {
             return nil
         }
+        let readsBackslashAsSlash = Self.specialSchemes.contains(urlScheme) || urlScheme == Self.file
+        let pathEnd = rest.firstIndex { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") } ?? rest.endIndex
+        return OutsideURL(
+            scheme: urlScheme,
+            rest: rest.indices,
+            backslashedPath: readsBackslashAsSlash ? rest.startIndex ..< pathEnd : nil
+        )
+    }
+
+    /// The edits that wrap `url`, which the attribute value at `value` holds. Only its scheme and
+    /// slashes are rewritten; the rest of the value is served as written, so that a tag judged
+    /// inside the value keeps its own edits.
+    private func wrap(_ url: OutsideURL, in value: Range<Int>) -> [Edit] {
         var edits = [Edit(
-            range: value.startIndex ..< reader.index,
-            bytes: Self.wrapperScheme + [UInt8(ascii: ":")] + urlScheme + Array("://".utf8)
+            range: value.lowerBound ..< url.rest.lowerBound,
+            bytes: Self.wrapperScheme + [UInt8(ascii: ":")] + url.scheme + Array("://".utf8)
         )]
-        if readsBackslashAsSlash {
-            // Inside the wrapper a backslash is no longer a separator, so it is written as the
-            // slash the page's parser reads it as, up to the query.
-            let pathEnd = rest.firstIndex { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") } ?? rest.endIndex
-            for index in rest[..<pathEnd].indices where rest[index] == UInt8(ascii: "\\") {
-                edits.append(Edit(range: index ..< index + 1, bytes: [UInt8(ascii: "/")]))
-            }
-        }
-        if rest.endIndex < value.endIndex {
-            edits.append(Edit(range: rest.endIndex ..< value.endIndex, bytes: []))
+        if url.rest.upperBound < value.upperBound {
+            edits.append(Edit(range: url.rest.upperBound ..< value.upperBound, bytes: []))
         }
         return edits
     }
@@ -463,15 +502,24 @@ struct EPUBServedDocumentRewrite {
         var quoted: [UInt8] = [UInt8(ascii: "\"")]
         quoted.reserveCapacity(value.count + value.count / 8 + 2)
         for byte in value {
-            switch byte {
-            case UInt8(ascii: "&"): quoted.append(contentsOf: Array("&amp;".utf8))
-            case UInt8(ascii: "\""): quoted.append(contentsOf: Array("&quot;".utf8))
-            case UInt8(ascii: "<"): quoted.append(contentsOf: Array("&lt;".utf8))
-            default: quoted.append(byte)
+            if let reference = escaped(byte) {
+                reference.withUTF8Buffer { quoted.append(contentsOf: $0) }
+            } else {
+                quoted.append(byte)
             }
         }
         quoted.append(UInt8(ascii: "\""))
         return quoted
+    }
+
+    /// The reference a double-quoted value writes `byte` as; `nil` for a byte it holds as written.
+    private static func escaped(_ byte: UInt8) -> StaticString? {
+        switch byte {
+        case UInt8(ascii: "&"): "&amp;"
+        case UInt8(ascii: "\""): "&quot;"
+        case UInt8(ascii: "<"): "&lt;"
+        default: nil
+        }
     }
 }
 

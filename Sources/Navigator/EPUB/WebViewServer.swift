@@ -261,6 +261,8 @@ import WebKit
             mediaType: mediaType,
             requestURL: requestURL,
             contentSecurityPolicy: contentSecurityPolicy,
+            // The view model rewrites documents on the route it registers with a policy, and on
+            // no other.
             statesCharset: contentSecurityPolicy != nil
         )
     }
