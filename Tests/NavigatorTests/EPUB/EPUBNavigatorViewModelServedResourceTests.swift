@@ -949,6 +949,111 @@ import XCTest
         XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Type"), "application/xhtml+xml;charset=UTF-8")
     }
 
+    // MARK: - Embedded tabs and newlines
+
+    /// A URL parser drops tabs and newlines wherever they are, so a scheme or its slashes written
+    /// around one still name a host.
+    func testATabOrNewlineInsideAURLDoesNotHideItsHost() async throws {
+        let rows = [
+            "a newline reference in the scheme": #"ht&#10;tps://judged.example/a"#,
+            "a tab reference between the slashes": #"https:/&#9;/judged.example/a"#,
+            "a carriage return reference before the slashes": #"https:&#13;//judged.example/a"#,
+            "named references": #"h&Tab;ttps:&NewLine;//judged.example/a"#,
+            "a literal newline in the scheme": "htt\nps://judged.example/a",
+            "a literal tab after a protocol-relative slash": "/\t/judged.example/a",
+        ]
+        for (name, href) in rows {
+            let viewModel = makeViewModel(documents: [
+                ServedDocument(href: "chapter.html", mediaType: .html, content: Self.html(body: #"<a href="\#(href)">t</a>"#)),
+            ])
+
+            let served = try await served("chapter.html", from: viewModel)
+
+            let scheme = href.hasPrefix("/") ? "readium" : "https"
+            XCTAssertTrue(served.contains(#"<a href="x-hearth-outbound:\#(scheme)://judged.example/a">"#), name)
+        }
+    }
+
+    // MARK: - Documents that are cut short or built to be costly
+
+    /// Whatever byte a document ends at, a link whose tag is complete has been judged.
+    func testADocumentCutAtAnyByteServesNoCompleteLinkUnjudged() throws {
+        let document = #"""
+        <?xml version="1.0"?><!DOCTYPE html [<!ENTITY e "v">]><html><head><title>T</title>
+        <link rel="preconnect" href="https://cut-hint.example/"/></head><body>
+        <!-- a comment --><![CDATA[ a section ]]><?an instruction?>
+        <p title='single'>x</p><a id="1" href="https://cut-1.example/">1</a>
+        <u x='open><b title="unclosed><a id="2" href="https://cut-2.example/">2</a>
+        <iframe srcdoc="&lt;a href=&quot;https://cut-3.example/&quot;&gt;3&lt;/a&gt;"></iframe>
+        <a id="4" href="https&#58;//cut-4.example/">4</a><i x=y z><a id="5" href=//cut-5.example/a>5</a>
+        </body></html>
+        """#
+        let unjudged = [
+            #"href="https://cut-hint.example/"/>"#,
+            #"href="https://cut-1.example/">"#,
+            #"href="https://cut-2.example/">"#,
+            #"&quot;https://cut-3.example/&quot;&gt;3&lt;/a&gt;">"#,
+            #"href="https&#58;//cut-4.example/">"#,
+            "href=//cut-5.example/a>",
+        ]
+        for fragment in unjudged {
+            XCTAssertTrue(document.contains(fragment), "Setup: \(fragment)")
+        }
+        let base = try publicationBaseURL()
+        let bytes = Array(document.utf8)
+
+        for syntax in [EPUBServedDocumentRewrite.Syntax.xml, .html] {
+            let rewrite = EPUBServedDocumentRewrite(publicationBaseURL: base, syntax: syntax)
+            for length in 0 ... bytes.count {
+                let served = String(decoding: rewrite(Data(bytes[..<length])), as: UTF8.self)
+                for fragment in unjudged where served.contains(fragment) {
+                    XCTFail("\(syntax), cut at \(length): \(fragment)")
+                }
+            }
+        }
+    }
+
+    /// Tags are read from every `<`, so a document built to make each read long, or to have one
+    /// `srcdoc` read from many tags, must still cost one pass. The bound is seconds where a pass
+    /// takes milliseconds and reading each tag to the end takes minutes.
+    func testADocumentBuiltToBeReadManyTimesCostsOnePass() throws {
+        let size = 64 * 1024
+        func filled(with unit: String) -> String {
+            String(repeating: unit, count: size / unit.utf8.count)
+        }
+        var nested = #"<a href="https://nested.example/">n</a>"#
+        for _ in 1 ... 8 {
+            let escaped = nested
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+            nested = String(repeating: "<i ", count: 6) + #"srcdoc=""# + escaped + #"">"#
+        }
+        let rows = [
+            "a start tag that never closes": filled(with: "<a "),
+            "a tag name that never ends": filled(with: "<aaaa"),
+            "an unquoted value that never ends": filled(with: "<a/x=y"),
+            "quoted values that pair up to the end": filled(with: #"<a x=""#) + #"">"#,
+            "a srcdoc read from many tags": nested,
+        ]
+        let base = try publicationBaseURL()
+
+        for (name, document) in rows {
+            for syntax in [EPUBServedDocumentRewrite.Syntax.xml, .html] {
+                let rewrite = EPUBServedDocumentRewrite(publicationBaseURL: base, syntax: syntax)
+                let elapsed = ContinuousClock().measure { _ = rewrite(Data(document.utf8)) }
+                XCTAssertLessThan(elapsed, .seconds(3), "\(name), \(syntax)")
+            }
+        }
+    }
+
+    private func publicationBaseURL() throws -> AbsoluteURL {
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, content: ""),
+        ])
+        return try XCTUnwrap(viewModel.publicationBaseURL)
+    }
+
     // MARK: - Fixtures
 
     private struct ServedDocument {

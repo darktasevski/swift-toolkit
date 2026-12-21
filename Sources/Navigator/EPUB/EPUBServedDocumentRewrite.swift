@@ -90,6 +90,7 @@ struct EPUBServedDocumentRewrite {
         var hasNoSectionEnd = false
         var hasNoInstructionEnd = false
         var hasReadDoctype = false
+        var tags = StartTagReader(input)
 
         func end(of terminator: StaticString, from start: Int, missing: inout Bool) -> Int? {
             guard !missing, let found = Self.find(terminator, in: input, from: start) else {
@@ -136,10 +137,16 @@ struct EPUBServedDocumentRewrite {
             case .html:
                 guard Self.isASCIILetter(next) else { continue }
             }
-            guard let tag = StartTag(in: input, at: open) else { continue }
+            guard let tag = tags.read(at: open) else { continue }
 
-            if Self.localName(of: input[tag.name]) == Self.link, isOutsideResourceHint(tag, in: input) {
-                edits.append(Edit(range: open ..< endOfElement(tag, in: input), bytes: []))
+            // A tag that joined an earlier read has not seen all of its attributes, so it is not
+            // judged as a hint. Its `href` is wrapped like any other, which leaves a hint no host.
+            if
+                let tagEnd = tag.end,
+                Self.localName(of: input[tag.name]) == Self.link,
+                isOutsideResourceHint(tag, in: input)
+            {
+                edits.append(Edit(range: open ..< endOfElement(tag, endingAt: tagEnd, in: input), bytes: []))
                 continue
             }
             for attribute in tag.attributes {
@@ -257,11 +264,11 @@ struct EPUBServedDocumentRewrite {
 
     /// Where the element `tag` starts ends: after the tag, or after an end tag that follows it with
     /// only whitespace between, as XHTML may write a `<link>`.
-    private func endOfElement(_ tag: StartTag, in input: [UInt8]) -> Int {
+    private func endOfElement(_ tag: StartTag, endingAt end: Int, in input: [UInt8]) -> Int {
         guard !tag.isSelfClosing else {
-            return tag.end
+            return end
         }
-        var index = tag.end
+        var index = end
         while index < input.count, Self.isASCIIWhitespace(input[index]) {
             index += 1
         }
@@ -269,14 +276,14 @@ struct EPUBServedDocumentRewrite {
             Self.hasPrefix(input, at: index, "</"),
             input[(index + 2)...].starts(with: input[tag.name], by: { Self.lowercased($0) == Self.lowercased($1) })
         else {
-            return tag.end
+            return end
         }
         index += 2 + tag.name.count
         while index < input.count, Self.isASCIIWhitespace(input[index]) {
             index += 1
         }
         guard index < input.count, input[index] == UInt8(ascii: ">") else {
-            return tag.end
+            return end
         }
         return index + 1
     }
@@ -433,19 +440,35 @@ private struct StartTag {
     }
 
     let name: Range<Int>
-    private(set) var attributes: [Attribute] = []
-    private(set) var isSelfClosing = false
-    /// The index after the closing `>`.
-    let end: Int
+    /// The attributes no earlier read had reached.
+    var attributes: [Attribute] = []
+    var isSelfClosing = false
+    /// The index after the closing `>`; `nil` when the read joined an earlier one.
+    var end: Int?
+}
 
-    /// Reads the start tag whose `<` is at `open`; `nil` when the document ends inside it.
-    init?(in input: [UInt8], at open: Int) {
-        var index = open + 1
-        let nameStart = index
-        while index < input.count, !EPUBServedDocumentRewrite.isNameEnd(input[index]) {
-            index += 1
-        }
-        name = nameStart ..< index
+/// Reads the start tag at each `<` of one document, so that all of them together cost one pass.
+///
+/// Tags are read where they overlap, and from one attribute on, two overlapping reads see the
+/// same bytes. So an attribute is read once, by the first tag to reach it, and a later tag stops
+/// there. Each kind of scan remembers where its last one ended.
+private struct StartTagReader {
+    private let input: [UInt8]
+    private var readAttributes = Set<Int>()
+    private var nameEnd = NextIndex(of: .nameEnd)
+    private var attributeNameEnd = NextIndex(of: .attributeNameEnd)
+    private var unquotedValueEnd = NextIndex(of: .unquotedValueEnd)
+    private var doubleQuote = NextIndex(of: .byte(UInt8(ascii: "\"")))
+    private var singleQuote = NextIndex(of: .byte(UInt8(ascii: "'")))
+
+    init(_ input: [UInt8]) {
+        self.input = input
+    }
+
+    /// The start tag whose `<` is at `open`; `nil` when the document ends inside it.
+    mutating func read(at open: Int) -> StartTag? {
+        guard var index = nameEnd(from: open + 1, in: input) else { return nil }
+        var tag = StartTag(name: (open + 1) ..< index)
 
         while true {
             while index < input.count, EPUBServedDocumentRewrite.isASCIIWhitespace(input[index]) {
@@ -453,31 +476,27 @@ private struct StartTag {
             }
             guard index < input.count else { return nil }
             if input[index] == UInt8(ascii: ">") {
-                end = index + 1
-                return
+                tag.end = index + 1
+                return tag
             }
             if input[index] == UInt8(ascii: "/") {
                 index += 1
-                isSelfClosing = index < input.count && input[index] == UInt8(ascii: ">")
+                tag.isSelfClosing = index < input.count && input[index] == UInt8(ascii: ">")
                 continue
+            }
+            guard readAttributes.insert(index).inserted else {
+                return tag
             }
 
             // Whatever starts an attribute name is part of it, an `=` included.
             let attributeStart = index
-            index += 1
-            while
-                index < input.count,
-                !EPUBServedDocumentRewrite.isNameEnd(input[index]),
-                input[index] != UInt8(ascii: "=")
-            {
-                index += 1
-            }
+            index = attributeNameEnd(from: index + 1, in: input) ?? input.count
             let attributeName = attributeStart ..< index
             while index < input.count, EPUBServedDocumentRewrite.isASCIIWhitespace(input[index]) {
                 index += 1
             }
             guard index < input.count, input[index] == UInt8(ascii: "=") else {
-                attributes.append(Attribute(name: attributeName, value: nil, quotedValue: nil))
+                tag.attributes.append(.init(name: attributeName, value: nil, quotedValue: nil))
                 continue
             }
             index += 1
@@ -486,23 +505,69 @@ private struct StartTag {
             }
             guard index < input.count else { return nil }
 
-            let quote = input[index]
-            if quote == UInt8(ascii: "\"") || quote == UInt8(ascii: "'") {
-                guard let close = input[(index + 1)...].firstIndex(of: quote) else { return nil }
-                attributes.append(Attribute(name: attributeName, value: (index + 1) ..< close, quotedValue: index ..< (close + 1)))
+            if input[index] == UInt8(ascii: "\"") || input[index] == UInt8(ascii: "'") {
+                let close = input[index] == UInt8(ascii: "\"")
+                    ? doubleQuote(from: index + 1, in: input)
+                    : singleQuote(from: index + 1, in: input)
+                guard let close else { return nil }
+                tag.attributes.append(.init(name: attributeName, value: (index + 1) ..< close, quotedValue: index ..< (close + 1)))
                 index = close + 1
             } else {
                 let valueStart = index
-                while
-                    index < input.count,
-                    !EPUBServedDocumentRewrite.isASCIIWhitespace(input[index]),
-                    input[index] != UInt8(ascii: ">")
-                {
-                    index += 1
-                }
-                attributes.append(Attribute(name: attributeName, value: valueStart ..< index, quotedValue: valueStart ..< index))
+                index = unquotedValueEnd(from: index, in: input) ?? input.count
+                tag.attributes.append(.init(name: attributeName, value: valueStart ..< index, quotedValue: valueStart ..< index))
             }
         }
+    }
+}
+
+/// The first index at or after a position whose byte is of one kind. It remembers its last
+/// answer, so scans that start inside the stretch an earlier one covered read nothing again.
+private struct NextIndex {
+    enum Kind {
+        /// Whitespace, `/` or `>`.
+        case nameEnd
+        /// A name's end or `=`.
+        case attributeNameEnd
+        /// Whitespace or `>`.
+        case unquotedValueEnd
+        case byte(UInt8)
+
+        func matches(_ byte: UInt8) -> Bool {
+            switch self {
+            case .nameEnd: EPUBServedDocumentRewrite.isNameEnd(byte)
+            case .attributeNameEnd: EPUBServedDocumentRewrite.isNameEnd(byte) || byte == UInt8(ascii: "=")
+            case .unquotedValueEnd: EPUBServedDocumentRewrite.isASCIIWhitespace(byte) || byte == UInt8(ascii: ">")
+            case let .byte(expected): byte == expected
+            }
+        }
+    }
+
+    private let kind: Kind
+    /// No byte of the kind lies in `covered.from ..< (covered.found ?? end of input)`.
+    private var covered: (from: Int, found: Int?)?
+
+    init(of kind: Kind) {
+        self.kind = kind
+    }
+
+    mutating func callAsFunction(from start: Int, in input: [UInt8]) -> Int? {
+        if let covered, start >= covered.from, covered.found.map({ start <= $0 }) ?? true {
+            return covered.found
+        }
+        // A scan that starts before the covered stretch reads only up to it.
+        let known = covered.flatMap { start < $0.from ? $0 : nil }
+        var index = start
+        let limit = known?.from ?? input.count
+        while index < limit {
+            if kind.matches(input[index]) {
+                covered = (start, index)
+                return index
+            }
+            index += 1
+        }
+        covered = (start, known?.found)
+        return known?.found
     }
 }
 
