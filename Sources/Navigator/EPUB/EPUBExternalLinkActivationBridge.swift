@@ -10,6 +10,8 @@ import WebKit
 /// Runs `external-link-activation.js` in its own content world and receives its
 /// `externalLinkActivated` messages. In the page world a publication script could redefine the
 /// globals the script calls at click time, or post the message itself; here it can do neither.
+/// Only a publication served from its own base URL runs its scripts: the publication policy's
+/// Content-Security-Policy stops every other.
 @MainActor
 final class EPUBExternalLinkActivationBridge: NSObject, Loggable {
     static let contentWorld = WKContentWorld.world(name: "ReadiumExternalLinkActivation")

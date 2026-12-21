@@ -792,11 +792,11 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         spreadView.layoutIfNeeded()
         try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
         try await enableAnimationFrames(in: spreadView)
-        try await installDelayedStylesheet(in: spreadView, documentExpression: "document")
+        try await installDelayedStylesheet(in: spreadView, inChildFrame: false)
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
 
-        try await scheduleDelayedStylesheet(in: spreadView, documentExpression: "document", waitScope: "readium")
+        try await scheduleDelayedStylesheet(in: spreadView, inChildFrame: false, waitScope: "readium")
         let outcome = try await initializeLoadedReflowableSpread(spreadView)
         try await assertWaitSawLateStylesheetPending(in: spreadView)
         let stylesheetReady = try await spreadView.webView.callAsyncJavaScript(
@@ -820,14 +820,14 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         try await enableAnimationFrames(in: spreadView)
         try await installDelayedStylesheet(
             in: spreadView,
-            documentExpression: "document.querySelector('iframe').contentDocument"
+            inChildFrame: true
         )
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
 
         try await scheduleDelayedStylesheet(
             in: spreadView,
-            documentExpression: "document.querySelector('iframe').contentDocument",
+            inChildFrame: true,
             waitScope: "spread"
         )
         let outcome = try await initializeLoadedFixedSpread(spreadView)
@@ -851,7 +851,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         spreadView.layoutIfNeeded()
         try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
         try await enableAnimationFrames(in: spreadView)
-        try await installRefusedStylesheet(in: spreadView, documentExpression: "document")
+        try await installRefusedStylesheet(in: spreadView, inChildFrame: false)
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
 
@@ -859,7 +859,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
 
         XCTAssertEqual(outcome, .succeeded)
         XCTAssertTrue(spreadView.readiness.isCommandReady)
-        try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: "document")
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, inChildFrame: false)
     }
 
     func testFixedInitializationSettlesAStylesheetThePolicyRefuses() async throws {
@@ -869,8 +869,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
         try await EPUBSpreadViewHosting.waitForFixedResourceLoad(in: spreadView)
         try await enableAnimationFrames(in: spreadView)
-        let childDocument = "document.querySelector('iframe').contentDocument"
-        try await installRefusedStylesheet(in: spreadView, documentExpression: childDocument)
+        try await installRefusedStylesheet(in: spreadView, inChildFrame: true)
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
 
@@ -878,7 +877,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
 
         XCTAssertEqual(outcome, .succeeded)
         XCTAssertTrue(spreadView.readiness.isCommandReady)
-        try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: childDocument)
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, inChildFrame: true)
     }
 
     /// The two-page wrapper is a separate bundle, and its wait asks the same predicate.
@@ -896,8 +895,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             contentWorld: .page
         ) as? Bool
         XCTAssertEqual(isTwoPageWrapper, true, "Setup: the spread did not load the two-page wrapper")
-        let childDocument = "document.querySelector('iframe').contentDocument"
-        try await installRefusedStylesheet(in: spreadView, documentExpression: childDocument)
+        try await installRefusedStylesheet(in: spreadView, inChildFrame: true)
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
 
@@ -905,7 +903,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
 
         XCTAssertEqual(outcome, .succeeded)
         XCTAssertTrue(spreadView.readiness.isCommandReady)
-        try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: childDocument)
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, inChildFrame: true)
     }
 
     /// Anchor tracking waits for every stylesheet before its first report, and gives up only after
@@ -922,7 +920,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         try await enableAnimationFrames(in: spreadView)
         let hostWindow = EPUBSpreadViewHosting.host(spreadView)
         defer { hostWindow.isHidden = true }
-        try await installRefusedStylesheet(in: spreadView, documentExpression: "document")
+        try await installRefusedStylesheet(in: spreadView, inChildFrame: false)
         // Times the first report from the moment initialization starts anchor tracking.
         _ = try await spreadView.webView.callAsyncJavaScript(
             """
@@ -962,7 +960,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         XCTAssertEqual(report?["anchorId"] as? String, anchorID)
         let elapsed = try XCTUnwrap(report?["elapsed"] as? Double)
         XCTAssertLessThan(elapsed, 700, "the first report waited for the refused stylesheet")
-        try await assertRefusedStylesheetHasNoSheet(in: spreadView, documentExpression: "document")
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, inChildFrame: false)
     }
 
     func testUnavailableStylesheetUsesOneBudgetAndDoesNotPoisonReplacement() async throws {
@@ -1775,18 +1773,18 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
 
     private func installDelayedStylesheet(
         in spreadView: EPUBSpreadView,
-        documentExpression: String
+        inChildFrame: Bool
     ) async throws {
         let result = try await spreadView.webView.callAsyncJavaScript(
             """
-            const targetDocument = \(documentExpression);
+            const targetDocument = inChildFrame ? document.querySelector('iframe').contentDocument : document;
             const link = targetDocument.createElement('link');
             link.rel = 'stylesheet';
             link.id = 'late-stylesheet';
             targetDocument.head.append(link);
             return link.sheet === null;
             """,
-            arguments: [:],
+            arguments: ["inChildFrame": inChildFrame],
             in: nil,
             contentWorld: .page
         ) as? Bool
@@ -1800,12 +1798,12 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
     /// to record whether the wait ever saw this stylesheet pending.
     private func scheduleDelayedStylesheet(
         in spreadView: EPUBSpreadView,
-        documentExpression: String,
+        inChildFrame: Bool,
         waitScope: String
     ) async throws {
         _ = try await spreadView.webView.callAsyncJavaScript(
             """
-            const link = \(documentExpression).getElementById('late-stylesheet');
+            const link = (inChildFrame ? document.querySelector('iframe').contentDocument : document).getElementById('late-stylesheet');
             const scope = window[waitScope];
             const isStylesheetSettled = scope.isStylesheetSettled;
             window.lateStylesheetSeenPending = false;
@@ -1819,7 +1817,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             setTimeout(() => { link.href = 'late.css'; }, 1500);
             return true;
             """,
-            arguments: ["waitScope": waitScope],
+            arguments: ["inChildFrame": inChildFrame, "waitScope": waitScope],
             in: nil,
             contentWorld: .page
         )
@@ -1845,11 +1843,11 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
     /// Content-Security-Policy refuses without contacting the host. Waits for the refusal.
     private func installRefusedStylesheet(
         in spreadView: EPUBSpreadView,
-        documentExpression: String
+        inChildFrame: Bool
     ) async throws {
         let refused = try await spreadView.webView.callAsyncJavaScript(
             """
-            const targetDocument = \(documentExpression);
+            const targetDocument = inChildFrame ? document.querySelector('iframe').contentDocument : document;
             const refusal = new Promise(resolve => {
                 targetDocument.addEventListener('securitypolicyviolation', event => resolve(event.blockedURI), { once: true });
                 setTimeout(() => resolve(null), 10000);
@@ -1861,7 +1859,7 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
             targetDocument.head.append(link);
             return await refusal;
             """,
-            arguments: [:],
+            arguments: ["inChildFrame": inChildFrame],
             in: nil,
             contentWorld: .page
         ) as? String
@@ -1876,13 +1874,13 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
     /// not because the stylesheet settled some other way.
     private func assertRefusedStylesheetHasNoSheet(
         in spreadView: EPUBSpreadView,
-        documentExpression: String,
+        inChildFrame: Bool,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
         let hasNoSheet = try await spreadView.webView.callAsyncJavaScript(
-            "return \(documentExpression).getElementById('refused-stylesheet').sheet === null;",
-            arguments: [:],
+            "return (inChildFrame ? document.querySelector('iframe').contentDocument : document).getElementById('refused-stylesheet').sheet === null;",
+            arguments: ["inChildFrame": inChildFrame],
             in: nil,
             contentWorld: .page
         ) as? Bool

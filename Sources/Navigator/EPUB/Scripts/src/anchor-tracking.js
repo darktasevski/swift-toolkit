@@ -180,8 +180,10 @@ function scheduleEmit(anchorId) {
 // `document.fonts.ready` and `requestIdleCallback` are NOT substitutes:
 //   - fonts.ready resolves on web-fonts only; orthogonal to external <link> CSS.
 //   - requestIdleCallback is a scheduler, not a readiness signal.
-// The link.sheet poll is the canonical primitive per ADR-0097 Amendment 2
-// (host app's docs/ADR/0097-typographic-origin-correction.md).
+// Polling each link until it is settled is the canonical primitive per ADR-0097
+// Amendment 2 (host app's docs/ADR/0097-typographic-origin-correction.md). A
+// link has settled once its sheet exists, or once the policy refuses its source,
+// which never gives it one (`isStylesheetSettled`).
 function whenStylesheetsApplied(stylesheetSources, callback) {
   const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]'));
   const allReady = () =>
