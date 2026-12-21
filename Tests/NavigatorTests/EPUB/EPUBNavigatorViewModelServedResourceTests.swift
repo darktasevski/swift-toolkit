@@ -340,6 +340,35 @@ import XCTest
         XCTAssertTrue(served.contains(#"<a id="backslash" href="x-hearth-outbound:https://backslash.example/a/b?q=\x#f\y">"#))
     }
 
+    /// On the publication's own scheme, some WebKit versions read a backslash as either slash
+    /// before a host, and one before an `@` as part of the user name.
+    func testALinkWhoseHostABackslashHidesIsWrapped() async throws {
+        let rows = [
+            (#"\\two.example/"#, "x-hearth-outbound:readium://two.example/"),
+            (#"/\slash-first.example/"#, "x-hearth-outbound:readium://slash-first.example/"),
+            (#"\/slash-last.example/"#, "x-hearth-outbound:readium://slash-last.example/"),
+            ("/\t\\tab.example/", "x-hearth-outbound:readium://tab.example/"),
+            (#"//PUBLICATION\@user.example/"#, #"x-hearth-outbound:readium://PUBLICATION\@user.example/"#),
+            (#"readium://PUBLICATION\@absolute.example/"#, #"x-hearth-outbound:readium://PUBLICATION\@absolute.example/"#),
+            (#"\path.html"#, #"\path.html"#),
+        ]
+        let content = DocumentBox()
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, box: content),
+        ])
+        let publication = try XCTUnwrap(viewModel.publicationBaseURL?.url.host)
+        func link(_ href: String) -> String {
+            #"<a href=""# + href.replacingOccurrences(of: "PUBLICATION", with: publication) + #"">"#
+        }
+        content.set(Self.html(body: rows.map { link($0.0) + "x</a>" }.joined()))
+
+        let served = try await served("chapter.html", from: viewModel)
+
+        for (written, expected) in rows {
+            XCTAssertTrue(served.contains(link(expected)), "\(written) is not served as \(expected)")
+        }
+    }
+
     /// The click bridge treats every MathML element with an `href` as a link, `<math>` included.
     func testALinkOnTheMathElementItselfIsWrapped() async throws {
         let body = #"<math xmlns="http://www.w3.org/1998/Math/MathML" href="https://math-element.example/"><mi>x</mi></math>"#

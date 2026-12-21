@@ -91,7 +91,8 @@ struct EPUBServedDocumentRewrite {
         var toRead: Int
         /// Re-quoting a `srcdoc` escapes what the chapter wrote bare, once for each `srcdoc`
         /// around it, so without a limit a chapter could be served 32 times its size. Enough to
-        /// write every depth of the chapter once, and for a small chapter to grow by any amount.
+        /// write every depth of the chapter once, and a megabyte more, for a small chapter that
+        /// nests deep.
         var toWrite: Int
 
         init(chapterSize: Int) {
@@ -387,9 +388,10 @@ struct EPUBServedDocumentRewrite {
         reader.skipLeadingSpace()
 
         var urlScheme: [UInt8]
-        if reader.consume(UInt8(ascii: "/")) {
-            // `//host/…` takes the document's scheme.
-            guard reader.consume(UInt8(ascii: "/")) else { return nil }
+        if reader.consumeSlash() {
+            // `//host/…` takes the document's scheme. Some WebKit versions read a backslash as
+            // either slash whatever that scheme is.
+            guard reader.consumeSlash() else { return nil }
             urlScheme = scheme
         } else {
             guard let parsed = reader.consumeScheme() else { return nil }
@@ -403,19 +405,21 @@ struct EPUBServedDocumentRewrite {
                 guard reader.consume(UInt8(ascii: "/")), reader.consume(UInt8(ascii: "/")) else { return nil }
             }
         }
+        let readsBackslashAsSlash = Self.specialSchemes.contains(urlScheme) || urlScheme == Self.file
 
         var rest = value[reader.index...]
         while let last = rest.last, last <= 0x20 {
             rest = rest.dropLast()
         }
-        let host = rest.prefix { !Self.isAuthorityEnd($0) }
+        // In any other scheme a backslash is part of the authority: `//publication\@host` names
+        // `host`.
+        let host = rest.prefix { !Self.isAuthorityEnd($0) && !(readsBackslashAsSlash && $0 == UInt8(ascii: "\\")) }
         guard !host.isEmpty || Self.specialSchemes.contains(urlScheme) else {
             return nil
         }
         if urlScheme == scheme, host.map(Self.lowercased) == authority {
             return nil
         }
-        let readsBackslashAsSlash = Self.specialSchemes.contains(urlScheme) || urlScheme == Self.file
         let pathEnd = rest.firstIndex { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") } ?? rest.endIndex
         return OutsideURL(
             scheme: urlScheme,
@@ -464,7 +468,7 @@ struct EPUBServedDocumentRewrite {
     }
 
     private static func isAuthorityEnd(_ byte: UInt8) -> Bool {
-        byte == UInt8(ascii: "/") || byte == UInt8(ascii: "\\") || byte == UInt8(ascii: "?") || byte == UInt8(ascii: "#")
+        byte == UInt8(ascii: "/") || byte == UInt8(ascii: "?") || byte == UInt8(ascii: "#")
     }
 
     /// The name without its namespace prefix, lowercased.
