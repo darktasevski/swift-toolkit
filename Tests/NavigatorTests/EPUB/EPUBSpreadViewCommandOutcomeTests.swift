@@ -862,6 +862,32 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         try await assertRefusedStylesheetHasNoSheet(in: spreadView, inChildFrame: false)
     }
 
+    /// A chapter's own link to an outside stylesheet is served wrapped, on a scheme the policy
+    /// refuses as it refuses the host.
+    func testReflowableInitializationSettlesAStylesheetTheRewriteWrapped() async throws {
+        let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(
+            chapter: #"<!doctype html><html><head><link id="refused-stylesheet" rel="stylesheet" href="https://refused-stylesheet.invalid/remote.css"></head><body>Chapter</body></html>"#
+        )
+        spreadView.layoutIfNeeded()
+        try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
+        try await enableAnimationFrames(in: spreadView)
+        let href = try await spreadView.webView.callAsyncJavaScript(
+            "return document.getElementById('refused-stylesheet').href;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? String
+        XCTAssertEqual(href, "x-hearth-outbound:https://refused-stylesheet.invalid/remote.css", "Setup: the link was not wrapped")
+        let hostWindow = EPUBSpreadViewHosting.host(spreadView)
+        defer { hostWindow.isHidden = true }
+
+        let outcome = try await initializeLoadedReflowableSpread(spreadView)
+
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertTrue(spreadView.readiness.isCommandReady)
+        try await assertRefusedStylesheetHasNoSheet(in: spreadView, inChildFrame: false)
+    }
+
     func testFixedInitializationSettlesAStylesheetThePolicyRefuses() async throws {
         let spreadView = makeFixedSpreadView()
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)

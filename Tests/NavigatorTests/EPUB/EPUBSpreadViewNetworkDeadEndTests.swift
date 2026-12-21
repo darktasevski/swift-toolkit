@@ -78,9 +78,9 @@ final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
         try await EPUBSpreadViewHosting.waitUntil { counter.count > 0 }
     }
 
-    /// A connection to the dead end fails at once, and a process listening where it points
-    /// receives nothing: one that did would read the outside host names the proxy is asked for.
-    func testAConnectionToTheDeadEndFailsAndReachesNoListener() async throws {
+    /// A connection to the dead end fails, and no process can listen where it points: one that did
+    /// would read the outside host names the proxy is asked for.
+    func testNothingCanListenAtTheDeadEndAndAConnectionToItFails() async throws {
         guard case let .hostPort(host, port) = EPUBNetworkDeadEnd.unreachable.endpoint else {
             return XCTFail("The dead end is not a host and a port")
         }
@@ -90,7 +90,7 @@ final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
         let outcome = try await Self.outcomeOfConnecting(to: EPUBNetworkDeadEnd.unreachable.endpoint)
 
         XCTAssertTrue(outcome.hasPrefix("failed"), outcome)
-        XCTAssertEqual(squatter.acceptedCount(), 0)
+        XCTAssertFalse(squatter.isListening)
     }
 
     /// `failed` and the state when a TCP connection to `endpoint` fails or waits, `ready` when it
@@ -126,9 +126,11 @@ final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
 /// A TCP socket listening on an IPv4 address and port, if the system lets one.
 private final class Squatter {
     private let descriptor: Int32
+    let isListening: Bool
 
     init(host: String, port: UInt16) {
-        descriptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        let descriptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        self.descriptor = descriptor
         var reuse: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
         var address = sockaddr_in()
@@ -136,24 +138,12 @@ private final class Squatter {
         address.sin_family = sa_family_t(AF_INET)
         address.sin_addr.s_addr = inet_addr(host)
         address.sin_port = port.bigEndian
-        _ = withUnsafePointer(to: &address) {
+        let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        _ = listen(descriptor, SOMAXCONN)
-        _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
-    }
-
-    /// The connections queued for it, taken now.
-    func acceptedCount() -> Int {
-        var count = 0
-        while true {
-            let connection = accept(descriptor, nil, nil)
-            guard connection >= 0 else { return count }
-            count += 1
-            Darwin.close(connection)
-        }
+        isListening = bound == 0 && listen(descriptor, SOMAXCONN) == 0
     }
 
     func close() {

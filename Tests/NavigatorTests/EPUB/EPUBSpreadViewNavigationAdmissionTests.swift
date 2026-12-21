@@ -245,4 +245,14 @@ final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
         spreadView.webView(spreadView.webView, didStartProvisionalNavigation: current)
         XCTAssertEqual(policy(), .cancel, "a reload after the current load starts")
     }
+
+    /// A load WebKit starts no navigation for leaves no URL a refresh by the book could use.
+    func testALoadThatStartsNoNavigationLeavesNothingAdmitted() throws {
+        let spreadView = EPUBSpreadViewHosting.makeFixedSpreadView(chapter: "<!doctype html><html><body>Page</body></html>")
+        let wrapper = try XCTUnwrap(spreadView.viewModel.publicationBaseURL)
+
+        spreadView.issueMainFrameLoad(of: wrapper.anyURL) { nil }
+
+        XCTAssertEqual(spreadView.navigationPolicy(for: wrapper.url, navigationType: .other, isMainFrame: true), .cancel)
+    }
 }
