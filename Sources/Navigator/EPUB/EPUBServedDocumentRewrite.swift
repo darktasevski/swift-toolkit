@@ -564,24 +564,23 @@ private struct UTF16Document {
 private enum CharacterReference {
     /// `value` with its references decoded.
     static func decoded(_ value: ArraySlice<UInt8>) -> [UInt8] {
-        characters(of: value).map(\.byte)
-    }
-
-    /// Each decoded byte of `value`, with the index after the bytes it was written as.
-    static func characters(of value: ArraySlice<UInt8>) -> [(byte: UInt8, end: Int)] {
-        var characters: [(byte: UInt8, end: Int)] = []
-        characters.reserveCapacity(value.count)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(value.count)
         var index = value.startIndex
         while index < value.endIndex {
-            if value[index] == UInt8(ascii: "&"), let (bytes, end) = reference(in: value, at: index) {
-                characters.append(contentsOf: bytes.map { ($0, end) })
-                index = end
-            } else {
-                characters.append((value[index], index + 1))
-                index += 1
-            }
+            let (decodedBytes, end) = character(in: value, at: index)
+            bytes.append(contentsOf: decodedBytes)
+            index = end
         }
-        return characters
+        return bytes
+    }
+
+    /// The bytes the character written at `index` decodes to, and the index after it.
+    static func character(in value: ArraySlice<UInt8>, at index: Int) -> (bytes: ArraySlice<UInt8>, end: Int) {
+        if value[index] == UInt8(ascii: "&"), let (bytes, end) = reference(in: value, at: index) {
+            return (bytes[...], end)
+        }
+        return (value[index ... index], index + 1)
     }
 
     /// The ASCII a reference starting at `index` decodes to, and the index after it.
@@ -701,46 +700,65 @@ private enum CharacterReference {
     ]
 }
 
-/// Reads an attribute value one decoded character at a time, the way a URL parser sees it.
+/// Reads an attribute value one decoded character at a time, the way a URL parser sees it. It
+/// decodes only as far as it reads, which is rarely past the scheme and its slashes.
 private struct ValueReader {
-    private let characters: [(byte: UInt8, end: Int)]
-    private let start: Int
-    private var position = 0
-
-    init(_ value: ArraySlice<UInt8>) {
-        characters = CharacterReference.characters(of: value)
-        start = value.startIndex
+    /// A decoded byte: the index the character holding it is written at, and which of the bytes
+    /// that character decodes to it is.
+    private struct Position {
+        var written: Int
+        var offset = 0
     }
 
+    private let value: ArraySlice<UInt8>
+    private var position: Position
     /// The index of the first byte of the value not yet read.
-    var index: Int {
-        position == 0 ? start : characters[position - 1].end
+    private(set) var index: Int
+
+    init(_ value: ArraySlice<UInt8>) {
+        self.value = value
+        position = Position(written: value.startIndex)
+        index = value.startIndex
+    }
+
+    /// The decoded byte at `position`, the index after the character holding it, and the position
+    /// after it; `nil` at the end of the value.
+    private func byte(at position: Position) -> (byte: UInt8, end: Int, next: Position)? {
+        guard position.written < value.endIndex else { return nil }
+        let (bytes, end) = CharacterReference.character(in: value, at: position.written)
+        let next = position.offset + 1 < bytes.count
+            ? Position(written: position.written, offset: position.offset + 1)
+            : Position(written: end)
+        return (bytes[bytes.startIndex + position.offset], end, next)
+    }
+
+    private mutating func advance(past read: (byte: UInt8, end: Int, next: Position)) {
+        position = read.next
+        index = read.end
     }
 
     /// Drops the leading control characters and spaces a URL parser drops.
     mutating func skipLeadingSpace() {
-        while position < characters.count, characters[position].byte <= 0x20 {
-            position += 1
+        while let read = byte(at: position), read.byte <= 0x20 {
+            advance(past: read)
         }
     }
 
-    /// The position of the next character a URL parser reads: tabs and newlines are not part of a
-    /// URL.
-    private func skippingTabsAndNewlines(from start: Int) -> Int {
+    /// The position of the next byte a URL parser reads: tabs and newlines are not part of a URL.
+    private func skippingTabsAndNewlines(from start: Position) -> Position {
         var position = start
-        while position < characters.count, [0x09, 0x0A, 0x0D].contains(characters[position].byte) {
-            position += 1
+        while let read = byte(at: position), [0x09, 0x0A, 0x0D].contains(read.byte) {
+            position = read.next
         }
         return position
     }
 
     /// Consumes `expected` when it is the next character.
     mutating func consume(_ expected: UInt8) -> Bool {
-        let next = skippingTabsAndNewlines(from: position)
-        guard next < characters.count, characters[next].byte == expected else {
+        guard let read = byte(at: skippingTabsAndNewlines(from: position)), read.byte == expected else {
             return false
         }
-        position = next + 1
+        advance(past: read)
         return true
     }
 
@@ -754,11 +772,11 @@ private struct ValueReader {
     mutating func consumeScheme() -> [UInt8]? {
         var scheme: [UInt8] = []
         var cursor = skippingTabsAndNewlines(from: position)
-        while cursor < characters.count {
-            let byte = characters[cursor].byte
+        while let read = byte(at: cursor) {
+            let byte = read.byte
             if byte == UInt8(ascii: ":") {
                 guard !scheme.isEmpty else { return nil }
-                position = cursor + 1
+                advance(past: read)
                 return scheme
             }
             let isLetter = EPUBServedDocumentRewrite.isASCIILetter(byte)
@@ -769,7 +787,7 @@ private struct ValueReader {
                 return nil
             }
             scheme.append(EPUBServedDocumentRewrite.lowercased(byte))
-            cursor = skippingTabsAndNewlines(from: cursor + 1)
+            cursor = skippingTabsAndNewlines(from: read.next)
         }
         return nil
     }
