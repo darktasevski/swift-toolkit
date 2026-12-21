@@ -48,7 +48,8 @@ final class EPUBNavigatorViewModelCSSSettingsTests: XCTestCase {
         let viewModel = EPUBNavigatorViewModel(
             publication: publication,
             readingOrder: links,
-            config: .init()
+            config: .init(),
+            networkDeadEnd: .fixture
         )
         viewModel.delegate = delegate
         return viewModel

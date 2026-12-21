@@ -149,6 +149,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         self.stabilityBudget = stabilityBudget
 
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = viewModel.websiteDataStore
         config.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
         config.mediaTypesRequiringUserActionForPlayback = .all
 

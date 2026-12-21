@@ -1727,7 +1727,8 @@ final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
         let viewModel = EPUBNavigatorViewModel(
             publication: publication,
             readingOrder: readingOrder,
-            config: .init(preferences: EPUBPreferences(scroll: scroll, spread: spreadsEnabled ? .always : nil))
+            config: .init(preferences: EPUBPreferences(scroll: scroll, spread: spreadsEnabled ? .always : nil)),
+            networkDeadEnd: .fixture
         )
         if spreadsEnabled {
             // The view model enables spreads, and so the two-page wrapper, once it knows the view's size.

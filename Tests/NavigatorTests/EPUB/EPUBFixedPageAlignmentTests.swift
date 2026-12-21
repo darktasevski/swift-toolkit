@@ -39,7 +39,7 @@ final class EPUBFixedPageAlignmentTests: XCTestCase {
                 SingleResourceContainer(resource: DataResource(string: page("width=600, height=746")), at: right.url())
             )
         )
-        let model = EPUBNavigatorViewModel(publication: publication, readingOrder: [left, right], config: .init())
+        let model = EPUBNavigatorViewModel(publication: publication, readingOrder: [left, right], config: .init(), networkDeadEnd: .fixture)
         model.viewSizeWillChange(size)
         let pair = EPUBDoubleSpread(
             first: EPUBSpreadResource(index: 0, link: left),
@@ -64,7 +64,8 @@ final class EPUBFixedPageAlignmentTests: XCTestCase {
         let model = EPUBNavigatorViewModel(
             publication: publication,
             readingOrder: [link],
-            config: .init(preferences: EPUBPreferences(fit: .width))
+            config: .init(preferences: EPUBPreferences(fit: .width)),
+            networkDeadEnd: .fixture
         )
         model.viewSizeWillChange(size)
         let spread = EPUBFixedSpreadView(

@@ -262,7 +262,8 @@ final class EPUBSpreadViewContentPolicyTests: XCTestCase {
         let viewModel = EPUBNavigatorViewModel(
             publication: publication,
             readingOrder: readingOrder,
-            config: .init(preferences: EPUBPreferences(spread: double ? .always : .never))
+            config: .init(preferences: EPUBPreferences(spread: double ? .always : .never)),
+            networkDeadEnd: .fixture
         )
         if double {
             // The view model enables spreads once it knows the view's size.

@@ -171,6 +171,10 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         /// properly unlocked using a Content Protection.
         case publicationRestricted
 
+        /// The navigator could not open the loopback port its web views route outside connections
+        /// to, so it does not render the publication.
+        case networkIsolationUnavailable
+
         /// Returned when calling evaluateJavaScript() before a resource is
         /// loaded.
         case spreadNotLoaded
@@ -457,10 +461,17 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             throw EPUBError.publicationRestricted
         }
 
+        let networkDeadEnd: EPUBNetworkDeadEnd
+        do {
+            networkDeadEnd = try EPUBNetworkDeadEnd()
+        } catch {
+            throw EPUBError.networkIsolationUnavailable
+        }
         let viewModel = EPUBNavigatorViewModel(
             publication: publication,
             readingOrder: readingOrder ?? publication.readingOrder,
-            config: config
+            config: config,
+            networkDeadEnd: networkDeadEnd
         )
         viewModel.updateVisibleAnchorTargets(visibleAnchorTargets)
 

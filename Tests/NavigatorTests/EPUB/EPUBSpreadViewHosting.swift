@@ -37,8 +37,11 @@ enum EPUBSpreadViewHosting {
 
     /// A reflowable spread over a one-chapter publication whose `chapter.html` is `html`, framed as
     /// the suites that wait for a load off a window frame theirs: a web view with no size may not load.
-    static func makeReflowableSpreadView(chapter html: String) -> EPUBReflowableSpreadView {
-        let (viewModel, spread) = makeFixture(layout: .reflowable, chapter: html)
+    static func makeReflowableSpreadView(
+        chapter html: String,
+        networkDeadEnd: EPUBNetworkDeadEnd = .fixture
+    ) -> EPUBReflowableSpreadView {
+        let (viewModel, spread) = makeFixture(layout: .reflowable, chapter: html, networkDeadEnd: networkDeadEnd)
         let spreadView = EPUBReflowableSpreadView(viewModel: viewModel, spread: spread, scripts: [], animatedLoad: false)
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         return spreadView
@@ -47,7 +50,7 @@ enum EPUBSpreadViewHosting {
     /// A fixed-layout spread over a one-chapter publication whose `chapter.html` is `html`, which
     /// the wrapper page loads in an iframe. Framed like `makeReflowableSpreadView(chapter:)`.
     static func makeFixedSpreadView(chapter html: String) -> EPUBFixedSpreadView {
-        let (viewModel, spread) = makeFixture(layout: .fixed, chapter: html)
+        let (viewModel, spread) = makeFixture(layout: .fixed, chapter: html, networkDeadEnd: .fixture)
         let spreadView = EPUBFixedSpreadView(viewModel: viewModel, spread: spread, scripts: [], animatedLoad: false)
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         return spreadView
@@ -55,7 +58,8 @@ enum EPUBSpreadViewHosting {
 
     private static func makeFixture(
         layout: ReadiumShared.Layout,
-        chapter html: String
+        chapter html: String,
+        networkDeadEnd: EPUBNetworkDeadEnd
     ) -> (EPUBNavigatorViewModel, EPUBSpread) {
         let link = Link(href: chapterHREF, mediaType: .html)
         let publication = Publication(
@@ -65,7 +69,7 @@ enum EPUBSpreadViewHosting {
                 at: RelativeURL(path: chapterHREF)!.anyURL
             )
         )
-        let viewModel = EPUBNavigatorViewModel(publication: publication, readingOrder: [link], config: .init())
+        let viewModel = EPUBNavigatorViewModel(publication: publication, readingOrder: [link], config: .init(), networkDeadEnd: networkDeadEnd)
         return (viewModel, .single(EPUBSingleSpread(resource: EPUBSpreadResource(index: 0, link: link))))
     }
 

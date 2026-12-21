@@ -46,7 +46,8 @@ import XCTest
             readingOrder: links,
             config: .init(xhtmlRepairTransform: { href, data in
                 await repairSpy.repair(href: href, data: data)
-            })
+            }),
+            networkDeadEnd: .fixture
         )
 
         let optionalXHTMLResponse = await viewModel.serve(href: xhtmlHREF)
@@ -92,7 +93,8 @@ import XCTest
                 readingOrder: [chapter]
             )),
             readingOrder: [chapter],
-            config: .init()
+            config: .init(),
+            networkDeadEnd: .fixture
         )
         XCTAssertNotNil(remote.publicationBaseURL)
         XCTAssertNil(remote.publicationStylesheetSources)
@@ -1137,7 +1139,7 @@ import XCTest
                 SingleResourceContainer(resource: $0.resource, at: RelativeURL(path: $0.href)!.anyURL)
             })
         )
-        return EPUBNavigatorViewModel(publication: publication, readingOrder: readingOrder, config: .init())
+        return EPUBNavigatorViewModel(publication: publication, readingOrder: readingOrder, config: .init(), networkDeadEnd: .fixture)
     }
 
     private func publicationURL(_ href: String, in viewModel: EPUBNavigatorViewModel) throws -> URL {
