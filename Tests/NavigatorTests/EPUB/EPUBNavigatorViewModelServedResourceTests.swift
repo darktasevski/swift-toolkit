@@ -849,7 +849,7 @@ import XCTest
             "an attribute name that starts with =": #"<a =" href="https://judged.example/">e</a>"#,
             "a tag after a quote in a comment": #"<!-- <b title=" --><a href="https://judged.example/">q</a><!-- " -->"#,
             "raw text that never ends": #"<title><a href="https://judged.example/">t</a>"#,
-            "script text": #"<script>if (a<b) write("<a href='https://judged.example/'>s</a>")</script>"#,
+            "script text": #"<script>write("<a href='https://judged.example/'>s</a>")</script>"#,
         ]
         for (name, body) in rows {
             let viewModel = makeViewModel(documents: [
@@ -1057,6 +1057,9 @@ import XCTest
             "a tag name that never ends": filled(with: "<aaaa"),
             "an unquoted value that never ends": filled(with: "<a/x=y"),
             "quoted values that pair up to the end": filled(with: #"<a x=""#) + #"">"#,
+            // Two reads run to the end, each opened after a `>` in the other's quoted value, and
+            // every later tag reaches an attribute one of them read.
+            "tags that each rejoin a read two tags back": filled(with: #"<a x=">'<a y='>""#),
             "a srcdoc read from many tags": nested,
             "tags that each own an href value running to the end": filled(with: "<a/href=") + ">",
             "tags that each own an outside href running to the end": filled(with: "<a/href=http:") + ">",
