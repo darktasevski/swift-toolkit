@@ -216,4 +216,33 @@ final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
         XCTAssertEqual(delegate.internalLinks, ["chapter2.xhtml"])
         XCTAssertEqual(delegate.externalURLs, [external])
     }
+
+    /// A fixed-layout spread issues every load of its wrapper with one URL. When it issues a
+    /// second before WebKit asks about the first, the first's admission must not use up the
+    /// second's, or the current generation's load is cancelled and never fails. The issued load
+    /// stays admitted until its own navigation starts; a reload after that is the book's.
+    func testALoadIssuedBeforeTheLastWasAskedAboutIsAdmittedUntilItStarts() throws {
+        let spreadView = EPUBSpreadViewHosting.makeFixedSpreadView(chapter: "<!doctype html><html><body>Page</body></html>")
+        let wrapper = try XCTUnwrap(spreadView.viewModel.publicationBaseURL)
+        let wrapperURL = wrapper.url
+        // Real navigations of a web view the spread does not observe.
+        let loader = WKWebView()
+        let superseded = try XCTUnwrap(loader.loadHTMLString("", baseURL: nil))
+        let current = try XCTUnwrap(loader.loadHTMLString("", baseURL: nil))
+        func policy() -> WKNavigationActionPolicy {
+            spreadView.navigationPolicy(for: wrapperURL, navigationType: .other, isMainFrame: true)
+        }
+
+        spreadView.issueMainFrameLoad(of: wrapper.anyURL) { superseded }
+        spreadView.issueMainFrameLoad(of: wrapper.anyURL) { current }
+
+        XCTAssertEqual(policy(), .allow, "the superseded load")
+        XCTAssertEqual(policy(), .allow, "the current load")
+
+        spreadView.webView(spreadView.webView, didStartProvisionalNavigation: superseded)
+        XCTAssertEqual(policy(), .allow, "after the superseded load starts")
+
+        spreadView.webView(spreadView.webView, didStartProvisionalNavigation: current)
+        XCTAssertEqual(policy(), .cancel, "a reload after the current load starts")
+    }
 }
