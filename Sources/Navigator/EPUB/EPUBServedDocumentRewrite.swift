@@ -7,29 +7,54 @@
 import Foundation
 import ReadiumShared
 
-/// Rewrites a served HTML or XHTML document so that nothing in it names an outside host where
+/// Rewrites a served HTML or XML document so that nothing in it names an outside host where
 /// WebKit would contact that host before the reader chose to:
 ///
 /// - a `<link>` resource hint (`preconnect`, `dns-prefetch`, …) naming an outside host is removed;
-/// - a link to an outside host is served as `x-hearth-outbound:` plus its absolute URL, which has
-///   no host for WebKit to look up when the link is touched. `EPUBOutboundLinkWrapper.unwrap(_:)`
-///   takes the wrapper off wherever a link URL reaches Swift;
-/// - the markup an `<iframe srcdoc>` attribute holds is a document of its own, and gets the same
-///   treatment.
+/// - an `href` naming an outside host is served as `x-hearth-outbound:` plus its absolute URL,
+///   which has no host for WebKit to look up when the link is touched.
+///   `EPUBOutboundLinkWrapper.unwrap(_:)` takes the wrapper off wherever a link URL reaches Swift;
+/// - the markup a `srcdoc` attribute holds is a document of its own, and gets the same treatment.
+///
+/// The pass never decides where markup is not. An XML document is read by XML's grammar, which
+/// says exactly where a comment, a CDATA section and a processing instruction end, and it is
+/// served without its internal subset. An HTML document has no skipped spans: every tag-shaped
+/// run of bytes is judged, wherever the HTML parser would have read it as text. An `href` is
+/// judged on every element, since which elements are links depends on their namespace.
 ///
 /// It reads the bytes as markup without decoding them: every character it acts on is ASCII, so the
 /// rest of the document passes through untouched in any ASCII-compatible encoding. A UTF-16
-/// document is read as UTF-8 and written back in its own byte order.
+/// document is read as UTF-8 and written back in its own byte order. `EPUBServedDocumentEncoding`
+/// names the encoding the bytes were read in, which the server states in its response.
 struct EPUBServedDocumentRewrite {
+    /// The grammar a served document is read by.
+    enum Syntax {
+        case xml
+        case html
+
+        /// `nil` for a media type WebKit does not render as a document.
+        init?(mediaType: MediaType) {
+            if mediaType.matches(.html) {
+                self = .html
+            } else if
+                mediaType.structuredSyntaxSuffix == "+xml"
+                || mediaType.matchesAny("application/xml", "text/xml", "text/xsl")
+            {
+                self = .xml
+            } else {
+                return nil
+            }
+        }
+    }
+
     /// The scheme the document is served on, which a protocol-relative URL resolves to.
     private let scheme: [UInt8]
     /// The publication's `host[:port]`, lowercased.
     private let authority: [UInt8]
-    /// Whether the document is read by the HTML parser rather than the XML one.
-    private let isHTML: Bool
+    private let syntax: Syntax
 
-    init(publicationBaseURL: AbsoluteURL, isHTML: Bool) {
-        self.isHTML = isHTML
+    init(publicationBaseURL: AbsoluteURL, syntax: Syntax) {
+        self.syntax = syntax
         scheme = Array(publicationBaseURL.scheme.rawValue.lowercased().utf8)
         let afterScheme = publicationBaseURL.string.utf8.drop { $0 != UInt8(ascii: ":") }.dropFirst()
         authority = afterScheme
@@ -41,120 +66,171 @@ struct EPUBServedDocumentRewrite {
     func callAsFunction(_ document: Data) -> Data {
         let bytes = [UInt8](document)
         if let utf16 = UTF16Document(bytes) {
-            return rewritten(utf16.utf8, depth: 0, isHTML: isHTML).map { Data(utf16.encoded($0)) } ?? document
+            return rewritten(utf16.utf8, depth: 0, syntax: syntax).map { Data(utf16.encoded($0)) } ?? document
         }
-        return rewritten(bytes, depth: 0, isHTML: isHTML).map { Data($0) } ?? document
+        return rewritten(bytes, depth: 0, syntax: syntax).map { Data($0) } ?? document
     }
 
     /// How deep `srcdoc` documents are followed. A deeper one is served empty, since its links
     /// would go unread.
     private static let maximumSrcdocDepth = 8
 
-    /// `input` rewritten, or `nil` when it needs no rewrite.
-    private func rewritten(_ input: [UInt8], depth: Int, isHTML: Bool) -> [UInt8]? {
-        var output: [UInt8] = []
-        output.reserveCapacity(input.count + 256)
-        // Everything before `copied` is already in `output`.
-        var copied = 0
-        var index = 0
-        var mathDepth = 0
-        var svgDepth = 0
+    /// Bytes of the document to serve differently.
+    private struct Edit {
+        let range: Range<Int>
+        let bytes: [UInt8]
+    }
 
-        func replace(_ range: Range<Int>, with bytes: [UInt8]) {
-            output.append(contentsOf: input[copied ..< range.lowerBound])
-            output.append(contentsOf: bytes)
-            copied = range.upperBound
+    /// `input` rewritten, or `nil` when it needs no rewrite.
+    private func rewritten(_ input: [UInt8], depth: Int, syntax: Syntax) -> [UInt8]? {
+        var edits: [Edit] = []
+        var index = 0
+        // A terminator that is missing once is missing for every later construct too.
+        var hasNoCommentEnd = false
+        var hasNoSectionEnd = false
+        var hasNoInstructionEnd = false
+        var hasReadDoctype = false
+
+        func end(of terminator: StaticString, from start: Int, missing: inout Bool) -> Int? {
+            guard !missing, let found = Self.find(terminator, in: input, from: start) else {
+                missing = true
+                return nil
+            }
+            return found + terminator.utf8CodeUnitCount
         }
 
         while let open = input[index...].firstIndex(of: UInt8(ascii: "<")) {
-            if Self.hasPrefix(input, at: open, "<!--") {
-                // `<!-->` and `<!--->` are whole comments.
-                if Self.hasPrefix(input, at: open + 4, ">") {
-                    index = open + 5
-                    continue
-                }
-                if Self.hasPrefix(input, at: open + 4, "->") {
-                    index = open + 6
-                    continue
-                }
-                guard let end = Self.find("-->", in: input, from: open + 4) else { break }
-                index = end + 3
-                continue
-            }
-            // HTML reads a CDATA section only in SVG and MathML; elsewhere it is a comment that the
-            // first `>` ends, which the `<!` case below reads.
-            if Self.hasPrefix(input, at: open, "<![CDATA["), !isHTML || mathDepth > 0 || svgDepth > 0 {
-                guard let end = Self.find("]]>", in: input, from: open + 9) else { break }
-                index = end + 3
-                continue
-            }
-            guard open + 1 < input.count else { break }
-            let next = input[open + 1]
-            if next == UInt8(ascii: "!") || next == UInt8(ascii: "?") {
-                guard let end = input[open...].firstIndex(of: UInt8(ascii: ">")) else { break }
-                index = end + 1
-                continue
-            }
-            if next == UInt8(ascii: "/") {
-                guard let end = input[open...].firstIndex(of: UInt8(ascii: ">")) else { break }
-                let name = Self.localName(of: input[(open + 2) ..< end].prefix { !Self.isNameEnd($0) })
-                if name == Self.math {
-                    mathDepth = max(0, mathDepth - 1)
-                } else if name == Self.svg {
-                    svgDepth = max(0, svgDepth - 1)
-                }
-                index = end + 1
-                continue
-            }
-            guard Self.isASCIILetter(next), let tag = StartTag(in: input, at: open) else {
-                index = open + 1
-                continue
-            }
-            index = tag.end
-            let name = Self.localName(of: input[tag.name])
+            // Reading goes on one byte after each `<`, never after the tag it opens: where a tag
+            // ends is the parser's call, and a tag inside what this pass read as one is judged too.
+            index = open + 1
+            guard index < input.count else { break }
+            let next = input[index]
 
-            if name == Self.link {
-                if isOutsideResourceHint(tag, in: input) {
-                    replace(open ..< endOfElement(tag, in: input), with: [])
-                    index = copied
+            switch syntax {
+            case .xml:
+                // A construct that does not end hides nothing: reading goes on inside it.
+                if Self.hasPrefix(input, at: open, "<!--") {
+                    index = end(of: "-->", from: open + 4, missing: &hasNoCommentEnd) ?? index
+                    continue
                 }
+                if Self.hasPrefix(input, at: open, "<![CDATA[") {
+                    index = end(of: "]]>", from: open + 9, missing: &hasNoSectionEnd) ?? index
+                    continue
+                }
+                if next == UInt8(ascii: "?") {
+                    index = end(of: "?>", from: open + 2, missing: &hasNoInstructionEnd) ?? index
+                    continue
+                }
+                if !hasReadDoctype, Self.hasPrefix(input, at: open, "<!DOCTYPE", ignoringCase: true) {
+                    hasReadDoctype = true
+                    let declaration = Self.documentTypeDeclaration(in: input, at: open)
+                    if let subset = declaration.subset {
+                        edits.append(Edit(range: subset, bytes: []))
+                    }
+                    index = declaration.end ?? index
+                    continue
+                }
+                if next == UInt8(ascii: "!") || next == UInt8(ascii: "/") || Self.isASCIIWhitespace(next) {
+                    continue
+                }
+            case .html:
+                guard Self.isASCIILetter(next) else { continue }
+            }
+            guard let tag = StartTag(in: input, at: open) else { continue }
+
+            if Self.localName(of: input[tag.name]) == Self.link, isOutsideResourceHint(tag, in: input) {
+                edits.append(Edit(range: open ..< endOfElement(tag, in: input), bytes: []))
                 continue
             }
-            let isFrame = name == Self.iframe
-            // Every MathML element with an `href` is a link, `<math>` itself included.
-            let isLink = name == Self.a || name == Self.area || name == Self.math || mathDepth > 0
-            // One pass in document order: `replace` takes ranges in ascending order.
             for attribute in tag.attributes {
                 guard let value = attribute.value else { continue }
-                if isFrame, input[attribute.name].map(Self.lowercased) == Self.srcdoc, let quoted = attribute.quotedValue {
+                if input[attribute.name].map(Self.lowercased) == Self.srcdoc, let quoted = attribute.quotedValue {
                     if depth >= Self.maximumSrcdocDepth {
-                        replace(quoted, with: Array("\"\"".utf8))
-                    } else if let document = rewritten(CharacterReference.decoded(input[value]), depth: depth + 1, isHTML: true) {
-                        replace(quoted, with: Self.quotedAttributeValue(document))
+                        edits.append(Edit(range: quoted, bytes: Array("\"\"".utf8)))
+                    } else if let document = rewritten(CharacterReference.decoded(input[value]), depth: depth + 1, syntax: .html) {
+                        edits.append(Edit(range: quoted, bytes: Self.quotedAttributeValue(document)))
                     }
-                } else if isLink, Self.isHref(input[attribute.name]), let wrapped = wrapped(input[value]) {
-                    replace(value, with: wrapped)
+                } else if Self.isHref(input[attribute.name]), let wrap = outboundWrap(of: input[value]) {
+                    edits.append(contentsOf: wrap)
                 }
-            }
-            if tag.isSelfClosing {
-                continue
-            }
-            if name == Self.math {
-                mathDepth += 1
-            } else if name == Self.svg {
-                svgDepth += 1
-            } else if Self.rawTextElements.contains(name) {
-                // Markup inside these is text, not elements.
-                guard let end = Self.findEndTag(named: input[tag.name], in: input, from: tag.end) else { break }
-                index = end
             }
         }
 
-        guard copied > 0 else {
+        guard !edits.isEmpty else {
             return nil
+        }
+        // Tags are judged where they overlap, so edits can too. The one that starts first wins:
+        // it removes the bytes the other is in, rewrites them as a document of its own, or is
+        // the same edit made twice.
+        edits.sort { ($0.range.lowerBound, $1.range.upperBound) < ($1.range.lowerBound, $0.range.upperBound) }
+        var output: [UInt8] = []
+        output.reserveCapacity(input.count + 256)
+        var copied = 0
+        var applied: Range<Int>?
+        for edit in edits where edit.range.lowerBound >= copied && edit.range != applied {
+            output.append(contentsOf: input[copied ..< edit.range.lowerBound])
+            output.append(contentsOf: edit.bytes)
+            copied = edit.range.upperBound
+            applied = edit.range
         }
         output.append(contentsOf: input[copied...])
         return output
+    }
+
+    // MARK: - Document type declaration
+
+    /// Reads the XML document type declaration whose `<` is at `open`.
+    ///
+    /// - Returns: its internal subset, brackets included, and the index after the declaration.
+    ///   A subset that never ends runs to the end of the document. `end` is `nil` when the
+    ///   declaration never ends.
+    private static func documentTypeDeclaration(in input: [UInt8], at open: Int) -> (subset: Range<Int>?, end: Int?) {
+        var subset: Range<Int>?
+        var index = open + 9
+        while index < input.count {
+            switch input[index] {
+            case UInt8(ascii: "\""), UInt8(ascii: "'"):
+                guard let close = input[(index + 1)...].firstIndex(of: input[index]) else {
+                    return (subset, nil)
+                }
+                index = close + 1
+            case UInt8(ascii: "["):
+                guard let close = endOfInternalSubset(in: input, from: index + 1) else {
+                    return (index ..< input.count, input.count)
+                }
+                subset = (subset?.lowerBound ?? index) ..< close
+                index = close
+            case UInt8(ascii: ">"):
+                return (subset, index + 1)
+            default:
+                index += 1
+            }
+        }
+        return (subset, nil)
+    }
+
+    /// The index after the `]` that closes the internal subset whose content starts at `start`.
+    /// A `]` in a comment, a processing instruction or a literal closes nothing.
+    private static func endOfInternalSubset(in input: [UInt8], from start: Int) -> Int? {
+        var index = start
+        while index < input.count {
+            switch input[index] {
+            case UInt8(ascii: "]"):
+                return index + 1
+            case UInt8(ascii: "\""), UInt8(ascii: "'"):
+                guard let close = input[(index + 1)...].firstIndex(of: input[index]) else { return nil }
+                index = close + 1
+            case UInt8(ascii: "<") where hasPrefix(input, at: index, "<!--"):
+                guard let end = find("-->", in: input, from: index + 4) else { return nil }
+                index = end + 3
+            case UInt8(ascii: "<") where hasPrefix(input, at: index, "<?"):
+                guard let end = find("?>", in: input, from: index + 2) else { return nil }
+                index = end + 2
+            default:
+                index += 1
+            }
+        }
+        return nil
     }
 
     // MARK: - Resource hints
@@ -173,7 +249,7 @@ struct EPUBServedDocumentRewrite {
                 let relations = CharacterReference.decoded(input[value]).map(Self.lowercased).split(whereSeparator: Self.isASCIIWhitespace)
                 isHint = isHint || relations.contains { Self.hintRelations.contains(Array($0)) }
             } else if name == Self.href {
-                isOutside = isOutside || wrapped(input[value]) != nil
+                isOutside = isOutside || outboundWrap(of: input[value]) != nil
             }
         }
         return isHint && isOutside
@@ -210,15 +286,15 @@ struct EPUBServedDocumentRewrite {
     private static let specialSchemes: Set<[UInt8]> = ["http", "https", "ws", "wss", "ftp"]
         .reduce(into: []) { $0.insert(Array($1.utf8)) }
 
-    /// The value to serve in place of the URL attribute value `value`, when the URL names a host
-    /// other than the publication's; `nil` when it names none, or the publication's.
+    /// The edits that wrap the URL attribute value `value`, when the URL names a host other than
+    /// the publication's; `nil` when it names none, or the publication's.
     ///
     /// The value is read the way the page's parsers read it: character references are decoded,
     /// leading spaces and embedded tabs and newlines are dropped, and `http:`, `https:`, `ws:`,
     /// `wss:` and `ftp:` have a host however many slashes follow them. Only the scheme, its slashes
     /// and the backslashes such a scheme reads as slashes are rewritten; the rest of the value is
-    /// served as written.
-    private func wrapped(_ value: ArraySlice<UInt8>) -> [UInt8]? {
+    /// served as written, so that a tag judged inside the value keeps its own edits.
+    private func outboundWrap(of value: ArraySlice<UInt8>) -> [Edit]? {
         var reader = ValueReader(value)
         reader.skipLeadingSpace()
 
@@ -252,33 +328,32 @@ struct EPUBServedDocumentRewrite {
         if urlScheme == scheme, host.map(Self.lowercased) == authority {
             return nil
         }
-        var served = Array(rest)
+        var edits = [Edit(
+            range: value.startIndex ..< reader.index,
+            bytes: Self.wrapperScheme + [UInt8(ascii: ":")] + urlScheme + Array("://".utf8)
+        )]
         if readsBackslashAsSlash {
             // Inside the wrapper a backslash is no longer a separator, so it is written as the
             // slash the page's parser reads it as, up to the query.
-            let pathEnd = served.firstIndex { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") } ?? served.endIndex
-            for index in served[..<pathEnd].indices where served[index] == UInt8(ascii: "\\") {
-                served[index] = UInt8(ascii: "/")
+            let pathEnd = rest.firstIndex { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") } ?? rest.endIndex
+            for index in rest[..<pathEnd].indices where rest[index] == UInt8(ascii: "\\") {
+                edits.append(Edit(range: index ..< index + 1, bytes: [UInt8(ascii: "/")]))
             }
         }
-        return Self.wrapperScheme + [UInt8(ascii: ":")] + urlScheme + Array("://".utf8) + served
+        if rest.endIndex < value.endIndex {
+            edits.append(Edit(range: rest.endIndex ..< value.endIndex, bytes: []))
+        }
+        return edits
     }
 
     // MARK: - Bytes
 
-    private static let a = Array("a".utf8)
-    private static let area = Array("area".utf8)
     private static let link = Array("link".utf8)
-    private static let iframe = Array("iframe".utf8)
     private static let srcdoc = Array("srcdoc".utf8)
-    private static let math = Array("math".utf8)
-    private static let svg = Array("svg".utf8)
     private static let rel = Array("rel".utf8)
     private static let href = Array("href".utf8)
     private static let file = Array("file".utf8)
     private static let wrapperScheme = Array(EPUBOutboundLinkWrapper.scheme.utf8)
-    private static let rawTextElements: Set<[UInt8]> = ["script", "style", "textarea", "title"]
-        .reduce(into: []) { $0.insert(Array($1.utf8)) }
 
     fileprivate static func lowercased(_ byte: UInt8) -> UInt8 {
         (UInt8(ascii: "A") ... UInt8(ascii: "Z")).contains(byte) ? byte + 0x20 : byte
@@ -311,8 +386,10 @@ struct EPUBServedDocumentRewrite {
         localName(of: name) == href
     }
 
-    private static func hasPrefix(_ input: [UInt8], at index: Int, _ prefix: StaticString) -> Bool {
-        prefix.withUTF8Buffer { input[index...].starts(with: $0) }
+    private static func hasPrefix(_ input: [UInt8], at index: Int, _ prefix: StaticString, ignoringCase: Bool = false) -> Bool {
+        prefix.withUTF8Buffer { prefix in
+            input[index...].starts(with: prefix) { ignoringCase ? lowercased($0) == lowercased($1) : $0 == $1 }
+        }
     }
 
     private static func find(_ needle: StaticString, in input: [UInt8], from start: Int) -> Int? {
@@ -326,22 +403,6 @@ struct EPUBServedDocumentRewrite {
             }
             return nil
         }
-    }
-
-    /// The index after the end tag that closes the raw-text element `name`.
-    private static func findEndTag(named name: ArraySlice<UInt8>, in input: [UInt8], from start: Int) -> Int? {
-        var index = start
-        while let candidate = input[index...].firstIndex(of: UInt8(ascii: "<")) {
-            if
-                hasPrefix(input, at: candidate, "</"),
-                input[(candidate + 2)...].starts(with: name, by: { lowercased($0) == lowercased($1) }),
-                let end = input[candidate...].firstIndex(of: UInt8(ascii: ">"))
-            {
-                return end + 1
-            }
-            index = candidate + 1
-        }
-        return nil
     }
 
     /// `value` as a double-quoted attribute value that decodes back to it.
@@ -401,7 +462,9 @@ private struct StartTag {
                 continue
             }
 
+            // Whatever starts an attribute name is part of it, an `=` included.
             let attributeStart = index
+            index += 1
             while
                 index < input.count,
                 !EPUBServedDocumentRewrite.isNameEnd(input[index]),
@@ -443,8 +506,8 @@ private struct StartTag {
     }
 }
 
-/// A document WebKit reads as UTF-16: one that starts with a byte order mark or, for XML, with the
-/// UTF-16 bytes of `<?`.
+/// A document read as UTF-16: one that starts with a byte order mark or with the UTF-16 bytes of
+/// `<?`.
 private struct UTF16Document {
     private let isBigEndian: Bool
     private let byteOrderMark: [UInt8]
@@ -452,17 +515,10 @@ private struct UTF16Document {
     let utf8: [UInt8]
 
     init?(_ bytes: [UInt8]) {
-        if bytes.starts(with: [0xFF, 0xFE]) {
-            (isBigEndian, byteOrderMark) = (false, [0xFF, 0xFE])
-        } else if bytes.starts(with: [0xFE, 0xFF]) {
-            (isBigEndian, byteOrderMark) = (true, [0xFE, 0xFF])
-        } else if bytes.starts(with: [0x3C, 0x00, 0x3F, 0x00]) {
-            (isBigEndian, byteOrderMark) = (false, [])
-        } else if bytes.starts(with: [0x00, 0x3C, 0x00, 0x3F]) {
-            (isBigEndian, byteOrderMark) = (true, [])
-        } else {
+        guard let (isBigEndian, byteOrderMark) = EPUBServedDocumentEncoding.utf16Start(of: bytes) else {
             return nil
         }
+        (self.isBigEndian, self.byteOrderMark) = (isBigEndian, byteOrderMark)
         let content = bytes[byteOrderMark.count...]
         var units: [UInt16] = []
         units.reserveCapacity(content.count / 2)
@@ -487,9 +543,9 @@ private struct UTF16Document {
     }
 }
 
-/// The character references an HTML or XHTML parser decodes in an attribute value, as far as they
-/// decode to ASCII. Every other reference is left as written: what it decodes to is never markup,
-/// a URL scheme, or a slash.
+/// The character references an HTML or XHTML parser decodes in an attribute value, as far as what
+/// they decode to starts with an ASCII character. Every other reference is left as written: what
+/// it decodes to is never markup, a URL scheme, or a slash.
 private enum CharacterReference {
     /// `value` with its references decoded.
     static func decoded(_ value: ArraySlice<UInt8>) -> [UInt8] {
@@ -575,7 +631,8 @@ private enum CharacterReference {
     /// Longest first, so that a longer name is not read as a shorter one.
     private static let legacy = ["QUOT", "quot", "AMP", "amp", "GT", "LT", "gt", "lt"]
 
-    /// Every named reference that decodes to ASCII, without its semicolon.
+    /// Every named reference whose decoded text starts with an ASCII character, without its
+    /// semicolon.
     private static let named: [String: String] = [
         "AMP": "&",
         "DiacriticalGrave": "`",
@@ -590,6 +647,7 @@ private enum CharacterReference {
         "amp": "&",
         "apos": "'",
         "ast": "*",
+        "bne": "=\u{20E5}",
         "bsol": "\\",
         "colon": ":",
         "comma": ",",
@@ -609,6 +667,8 @@ private enum CharacterReference {
         "lt": "<",
         "midast": "*",
         "num": "#",
+        "nvgt": ">\u{20D2}",
+        "nvlt": "<\u{20D2}",
         "percnt": "%",
         "period": ".",
         "plus": "+",
