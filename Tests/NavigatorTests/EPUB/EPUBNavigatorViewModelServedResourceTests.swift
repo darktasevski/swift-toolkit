@@ -720,7 +720,8 @@ import XCTest
             "a comment": "<!-- open ",
             "a CDATA section": "<![CDATA[ open ",
             "a processing instruction": "<?open ",
-            "an attribute value": #"<p title="open "#,
+            // Without the `>`, the link would be inside the tag, where no parser opens one.
+            "an attribute value holding a >": #"<p title="open> "#,
         ]
         for (name, opener) in openers {
             let body = "<p>before</p>" + opener + #"<a href="https://after-open.example/">x</a>"#
@@ -887,6 +888,21 @@ import XCTest
         ))
     }
 
+    /// A hint inside an earlier hint's attribute is not removed, since the earlier removal wins,
+    /// and an attribute only the inner hint reached is still judged.
+    func testAnAttributeOfAHintWhoseRemovalLosesIsStillJudged() throws {
+        let document = #"<link rel=preconnect href=//a.example title="> <link rel=preconnect href=//b.example x="> <a id="q" href="https://leak.example/">L</a>"#
+        let base = try publicationBaseURL()
+
+        for syntax in [EPUBServedDocumentRewrite.Syntax.xml, .html] {
+            let rewrite = EPUBServedDocumentRewrite(publicationBaseURL: base, syntax: syntax)
+
+            let served = String(decoding: rewrite(Data(document.utf8)), as: UTF8.self)
+
+            XCTAssertEqual(served, #" <a id="q" href="x-hearth-outbound:https://leak.example/">L</a>"#, "\(syntax)")
+        }
+    }
+
     // MARK: - The charset a judged document is served with
 
     /// The bytes the pass judges are the bytes WebKit decodes: the response states the encoding
@@ -1029,12 +1045,23 @@ import XCTest
                 .replacingOccurrences(of: "<", with: "&lt;")
             nested = String(repeating: "<i ", count: 6) + #"srcdoc=""# + escaped + #"">"#
         }
+        // Each depth decodes one level and exposes a `>` that completes every tag before it.
+        var escapes = ["&gt;"]
+        for _ in 3 ... 8 {
+            escapes.append(escapes[escapes.count - 1].replacingOccurrences(of: "&", with: "&amp;"))
+        }
         let rows = [
             "a start tag that never closes": filled(with: "<a "),
             "a tag name that never ends": filled(with: "<aaaa"),
             "an unquoted value that never ends": filled(with: "<a/x=y"),
             "quoted values that pair up to the end": filled(with: #"<a x=""#) + #"">"#,
             "a srcdoc read from many tags": nested,
+            "tags that each own an href value running to the end": filled(with: "<a/href=") + ">",
+            "tags that each own an outside href running to the end": filled(with: "<a/href=http:") + ">",
+            "hints that each own a rel value running to the end": filled(with: "<link/rel=") + ">",
+            "tags that each own a srcdoc value running to the end": filled(with: "<i/srcdoc=") + ">",
+            "srcdoc values that nest at every depth":
+                String(repeating: "<i/srcdoc=", count: 64) + "x" + escapes.reversed().joined() + ">",
         ]
         let base = try publicationBaseURL()
 

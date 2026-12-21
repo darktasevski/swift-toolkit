@@ -18,9 +18,10 @@ import ReadiumShared
 ///
 /// The pass never decides where markup is not. An XML document is read by XML's grammar, which
 /// says exactly where a comment, a CDATA section and a processing instruction end, and it is
-/// served without its internal subset. An HTML document has no skipped spans: every tag-shaped
-/// run of bytes is judged, wherever the HTML parser would have read it as text. An `href` is
-/// judged on every element, since which elements are links depends on their namespace.
+/// served without its internal subset. An HTML document has no skipped spans: every tag a parser
+/// can open is judged, wherever the HTML parser would have read it as text. That is a `<` and a
+/// letter, unless an earlier one has no `>` after it yet. An `href` is judged on every element,
+/// since which elements are links depends on their namespace.
 ///
 /// It reads the bytes as markup without decoding them: every character it acts on is ASCII, so the
 /// rest of the document passes through untouched in any ASCII-compatible encoding. A UTF-16
@@ -101,8 +102,6 @@ struct EPUBServedDocumentRewrite {
         }
 
         while let open = input[index...].firstIndex(of: UInt8(ascii: "<")) {
-            // Reading goes on one byte after each `<`, never after the tag it opens: where a tag
-            // ends is the parser's call, and a tag inside what this pass read as one is judged too.
             index = open + 1
             guard index < input.count else { break }
             let next = input[index]
@@ -137,6 +136,11 @@ struct EPUBServedDocumentRewrite {
             case .html:
                 guard Self.isASCIILetter(next) else { continue }
             }
+            // No parser state that a start tag's `<` leaves comes back to markup without a `>`
+            // (WHATWG HTML § Tokenization; in XML, a `<` inside a tag is fatal), so no `<` before
+            // the next `>` opens a tag. Reading goes on there, never after the tag as read: where
+            // a tag ends is the parser's call, and a tag inside a quoted value is judged too.
+            index = input[index...].firstIndex(of: UInt8(ascii: ">")).map { $0 + 1 } ?? input.count
             guard let tag = tags.read(at: open) else { continue }
 
             // A tag that joined an earlier read has not seen all of its attributes, so it is not
@@ -147,8 +151,9 @@ struct EPUBServedDocumentRewrite {
                 isOutsideResourceHint(tag, in: input)
             {
                 edits.append(Edit(range: open ..< endOfElement(tag, endingAt: tagEnd, in: input), bytes: []))
-                continue
             }
+            // A hint's attributes are judged too: no other tag reads them, and its removal is
+            // not applied when it starts inside an earlier edit.
             for attribute in tag.attributes {
                 guard let value = attribute.value else { continue }
                 if input[attribute.name].map(Self.lowercased) == Self.srcdoc, let quoted = attribute.quotedValue {
@@ -447,11 +452,11 @@ private struct StartTag {
     var end: Int?
 }
 
-/// Reads the start tag at each `<` of one document, so that all of them together cost one pass.
+/// Reads the start tags of one document, so that all of them together cost one pass.
 ///
-/// Tags are read where they overlap, and from one attribute on, two overlapping reads see the
-/// same bytes. So an attribute is read once, by the first tag to reach it, and a later tag stops
-/// there. Each kind of scan remembers where its last one ended.
+/// A `>` inside a quoted value lets tags overlap, and from one attribute on, two overlapping reads
+/// see the same bytes. So an attribute is read once, by the first tag to reach it, and a later tag
+/// stops there. Each kind of scan remembers where its last one ended.
 private struct StartTagReader {
     private let input: [UInt8]
     private var readAttributes = Set<Int>()
