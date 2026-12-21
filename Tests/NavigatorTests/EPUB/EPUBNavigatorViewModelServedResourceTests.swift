@@ -1061,8 +1061,8 @@ import XCTest
         }
     }
 
-    /// Tags are read from every `<`, so a document built to make each read long, or to have one
-    /// `srcdoc` read from many tags, must still cost one pass. The bound is seconds where a pass
+    /// A `>` in a quoted value lets tags overlap, so a document built to make each read long, or to
+    /// have one `srcdoc` read from many tags, must still cost one pass. The bound is seconds where a pass
     /// takes milliseconds and reading each tag to the end takes minutes.
     func testADocumentBuiltToBeReadManyTimesCostsOnePass() throws {
         let size = 64 * 1024

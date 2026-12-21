@@ -20,8 +20,8 @@ import ReadiumShared
 /// says exactly where a comment, a CDATA section and a processing instruction end, and it is
 /// served without its internal subset. An HTML document has no skipped spans: every tag a parser
 /// can open is judged, wherever the HTML parser would have read it as text. That is a `<` and a
-/// letter, unless an earlier one has no `>` after it yet. An `href` is judged on every element,
-/// since which elements are links depends on their namespace.
+/// letter outside an earlier tag still open, one with no `>` yet. An `href` is judged on every
+/// element, since which elements are links depends on their namespace.
 ///
 /// It reads the bytes as markup without decoding them: every character it acts on is ASCII, so the
 /// rest of the document passes through untouched in any ASCII-compatible encoding. A UTF-16
