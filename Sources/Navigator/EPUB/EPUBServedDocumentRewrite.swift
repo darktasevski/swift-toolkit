@@ -456,15 +456,10 @@ private struct StartTag {
 ///
 /// A `>` inside a quoted value lets tags overlap, and from one attribute on, two overlapping reads
 /// see the same bytes. So an attribute is read once, by the first tag to reach it, and a later tag
-/// stops there. Each kind of scan remembers where its last one ended.
+/// stops there.
 private struct StartTagReader {
     private let input: [UInt8]
     private var readAttributes = Set<Int>()
-    private var nameEnd = NextIndex(of: .nameEnd)
-    private var attributeNameEnd = NextIndex(of: .attributeNameEnd)
-    private var unquotedValueEnd = NextIndex(of: .unquotedValueEnd)
-    private var doubleQuote = NextIndex(of: .byte(UInt8(ascii: "\"")))
-    private var singleQuote = NextIndex(of: .byte(UInt8(ascii: "'")))
 
     init(_ input: [UInt8]) {
         self.input = input
@@ -472,7 +467,7 @@ private struct StartTagReader {
 
     /// The start tag whose `<` is at `open`; `nil` when the document ends inside it.
     mutating func read(at open: Int) -> StartTag? {
-        guard var index = nameEnd(from: open + 1, in: input) else { return nil }
+        guard var index = input[(open + 1)...].firstIndex(where: EPUBServedDocumentRewrite.isNameEnd) else { return nil }
         var tag = StartTag(name: (open + 1) ..< index)
 
         while true {
@@ -495,7 +490,8 @@ private struct StartTagReader {
 
             // Whatever starts an attribute name is part of it, an `=` included.
             let attributeStart = index
-            index = attributeNameEnd(from: index + 1, in: input) ?? input.count
+            index = input[(index + 1)...].firstIndex { EPUBServedDocumentRewrite.isNameEnd($0) || $0 == UInt8(ascii: "=") }
+                ?? input.count
             let attributeName = attributeStart ..< index
             while index < input.count, EPUBServedDocumentRewrite.isASCIIWhitespace(input[index]) {
                 index += 1
@@ -511,68 +507,17 @@ private struct StartTagReader {
             guard index < input.count else { return nil }
 
             if input[index] == UInt8(ascii: "\"") || input[index] == UInt8(ascii: "'") {
-                let close = input[index] == UInt8(ascii: "\"")
-                    ? doubleQuote(from: index + 1, in: input)
-                    : singleQuote(from: index + 1, in: input)
-                guard let close else { return nil }
+                let quote = input[index]
+                guard let close = input[(index + 1)...].firstIndex(of: quote) else { return nil }
                 tag.attributes.append(.init(name: attributeName, value: (index + 1) ..< close, quotedValue: index ..< (close + 1)))
                 index = close + 1
             } else {
                 let valueStart = index
-                index = unquotedValueEnd(from: index, in: input) ?? input.count
+                index = input[index...].firstIndex { EPUBServedDocumentRewrite.isASCIIWhitespace($0) || $0 == UInt8(ascii: ">") }
+                    ?? input.count
                 tag.attributes.append(.init(name: attributeName, value: valueStart ..< index, quotedValue: valueStart ..< index))
             }
         }
-    }
-}
-
-/// The first index at or after a position whose byte is of one kind. It remembers its last
-/// answer, so scans that start inside the stretch an earlier one covered read nothing again.
-private struct NextIndex {
-    enum Kind {
-        /// Whitespace, `/` or `>`.
-        case nameEnd
-        /// A name's end or `=`.
-        case attributeNameEnd
-        /// Whitespace or `>`.
-        case unquotedValueEnd
-        case byte(UInt8)
-
-        func matches(_ byte: UInt8) -> Bool {
-            switch self {
-            case .nameEnd: EPUBServedDocumentRewrite.isNameEnd(byte)
-            case .attributeNameEnd: EPUBServedDocumentRewrite.isNameEnd(byte) || byte == UInt8(ascii: "=")
-            case .unquotedValueEnd: EPUBServedDocumentRewrite.isASCIIWhitespace(byte) || byte == UInt8(ascii: ">")
-            case let .byte(expected): byte == expected
-            }
-        }
-    }
-
-    private let kind: Kind
-    /// No byte of the kind lies in `covered.from ..< (covered.found ?? end of input)`.
-    private var covered: (from: Int, found: Int?)?
-
-    init(of kind: Kind) {
-        self.kind = kind
-    }
-
-    mutating func callAsFunction(from start: Int, in input: [UInt8]) -> Int? {
-        if let covered, start >= covered.from, covered.found.map({ start <= $0 }) ?? true {
-            return covered.found
-        }
-        // A scan that starts before the covered stretch reads only up to it.
-        let known = covered.flatMap { start < $0.from ? $0 : nil }
-        var index = start
-        let limit = known?.from ?? input.count
-        while index < limit {
-            if kind.matches(input[index]) {
-                covered = (start, index)
-                return index
-            }
-            index += 1
-        }
-        covered = (start, known?.found)
-        return known?.found
     }
 }
 
