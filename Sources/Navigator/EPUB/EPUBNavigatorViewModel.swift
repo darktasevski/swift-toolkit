@@ -293,14 +293,14 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         )
         // ADR-0145 (host fork): repair malformed XHTML well-formedness BEFORE CSS
         // injection. The policy's closed document kind requires repair for XHTML
-        // and HTML, and forbids it for binary resources. The closure runs inside
-        // TransformingResource, which the toolkit invokes off the main actor; the
-        // host's client hops via Task.detached for the blocking Rust call.
-        // Data-level so non-UTF-8 resources pass through unchanged.
+        // and HTML, and forbids it for binary resources. Data-level so non-UTF-8
+        // resources pass through unchanged. This closure and the rewrite's are
+        // `@Sendable`, so they run where the resource is read: one formed here
+        // would otherwise take this type's main-actor isolation.
         if resolution.documentKind.requiresCanonicalRepair,
            let repair = config.xhtmlRepairTransform
         {
-            resource = TransformingResource(resource) { result in
+            resource = TransformingResource(resource) { @Sendable result in
                 await result.asyncMap { data in await repair(href, data) }
             }
         }
@@ -309,7 +309,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         // repair.
         if let syntax = EPUBServedDocumentRewrite.Syntax(mediaType: resolution.mediaType), let publicationBaseURL {
             let rewrite = EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL, syntax: syntax)
-            resource = TransformingResource(resource) { $0.map(rewrite.callAsFunction) }
+            resource = TransformingResource(resource) { @Sendable in $0.map(rewrite.callAsFunction) }
         }
         resource = injectReadiumCSS(in: resource, at: href)
         return (resource, resolution.mediaType)

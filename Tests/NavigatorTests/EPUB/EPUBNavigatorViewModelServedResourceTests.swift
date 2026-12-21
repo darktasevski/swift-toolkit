@@ -6,6 +6,7 @@
 
 @_spi(Testing) @testable import ReadiumNavigator
 import ReadiumShared
+import Synchronization
 import WebKit
 import XCTest
 
@@ -583,6 +584,35 @@ import XCTest
 
         XCTAssertFalse(served.contains("hint-preconnect.example"))
         XCTAssertTrue(served.contains(#"<a id="plain" href="x-hearth-outbound:https://plain.example/">"#))
+    }
+
+    /// The rewrite runs where the resource is read, never on the main actor, so a long chapter
+    /// does not hold up the reader's interface. Fixed layout, so that no Readium CSS step, which
+    /// does need the main actor, follows the rewrite.
+    func testTheRewriteDoesNotWaitForTheMainActor() async throws {
+        let viewModel = makeViewModel(layout: .fixed, documents: [
+            ServedDocument(
+                href: "page.html",
+                mediaType: .html,
+                content: Self.html(body: #"<a href="https://plain.example/">plain</a>"#)
+            ),
+        ])
+        let relativeHREF = try XCTUnwrap(RelativeURL(path: "page.html"))
+        let optionalResponse = await viewModel.serve(href: relativeHREF)
+        nonisolated(unsafe) let resource = try XCTUnwrap(optionalResponse).0
+        let read = Mutex<Data?>(nil)
+
+        Task.detached {
+            let data = try? await resource.read().get()
+            read.withLock { $0 = data ?? Data() }
+        }
+        // Holds the main actor without suspending until the read is done, or for ten seconds.
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(10))
+        while read.withLock({ $0 }) == nil, clock.now < deadline {}
+
+        let data = try XCTUnwrap(read.withLock { $0 }, "the read waited for the main actor")
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("x-hearth-outbound:https://plain.example/"))
     }
 
     /// The rewrite reads markup. Anything else is served byte for byte.
