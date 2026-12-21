@@ -39,7 +39,7 @@ enum EPUBSpreadViewHosting {
     /// the suites that wait for a load off a window frame theirs: a web view with no size may not load.
     static func makeReflowableSpreadView(
         chapter html: String,
-        networkDeadEnd: EPUBNetworkDeadEnd = .fixture
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable
     ) -> EPUBReflowableSpreadView {
         let (viewModel, spread) = makeFixture(layout: .reflowable, chapter: html, networkDeadEnd: networkDeadEnd)
         let spreadView = EPUBReflowableSpreadView(viewModel: viewModel, spread: spread, scripts: [], animatedLoad: false)
@@ -50,7 +50,7 @@ enum EPUBSpreadViewHosting {
     /// A fixed-layout spread over a one-chapter publication whose `chapter.html` is `html`, which
     /// the wrapper page loads in an iframe. Framed like `makeReflowableSpreadView(chapter:)`.
     static func makeFixedSpreadView(chapter html: String) -> EPUBFixedSpreadView {
-        let (viewModel, spread) = makeFixture(layout: .fixed, chapter: html, networkDeadEnd: .fixture)
+        let (viewModel, spread) = makeFixture(layout: .fixed, chapter: html)
         let spreadView = EPUBFixedSpreadView(viewModel: viewModel, spread: spread, scripts: [], animatedLoad: false)
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         return spreadView
@@ -59,7 +59,7 @@ enum EPUBSpreadViewHosting {
     private static func makeFixture(
         layout: ReadiumShared.Layout,
         chapter html: String,
-        networkDeadEnd: EPUBNetworkDeadEnd
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable
     ) -> (EPUBNavigatorViewModel, EPUBSpread) {
         let link = Link(href: chapterHREF, mediaType: .html)
         let publication = Publication(

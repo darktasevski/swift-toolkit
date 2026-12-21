@@ -94,7 +94,7 @@ final class EPUBPublicationMenuTests: XCTestCase {
         )
         var config = EPUBNavigatorViewController.Configuration()
         config.copyImage = copySink
-        let model = EPUBNavigatorViewModel(publication: publication, readingOrder: [chapter], config: config, networkDeadEnd: .fixture)
+        let model = EPUBNavigatorViewModel(publication: publication, readingOrder: [chapter], config: config)
         let spread = EPUBReflowableSpreadView(
             viewModel: model, spread: .single(EPUBSingleSpread(resource: EPUBSpreadResource(index: 0, link: chapter))),
             scripts: [], animatedLoad: false

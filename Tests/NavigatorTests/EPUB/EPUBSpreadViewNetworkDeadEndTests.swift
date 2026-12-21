@@ -12,8 +12,8 @@ import UIKit
 import WebKit
 import XCTest
 
-/// A spread's web view has no route to a public host: its data store's only proxy is a loopback
-/// port that accepts each connection and closes it.
+/// A spread's web view has no route to a public host: its data store's only proxy is an address a
+/// connection to fails at once.
 @MainActor
 final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
     private static let chapter = "<!doctype html><html><body><p>Chapter</p></body></html>"
@@ -45,16 +45,14 @@ final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
                 readingOrder: [chapter]
             )),
             readingOrder: [chapter],
-            config: .init(),
-            networkDeadEnd: .fixture
+            config: .init()
         )
 
         XCTAssertTrue(viewModel.websiteDataStore === WKWebsiteDataStore.default())
     }
 
     /// A connection to an outside name, from markup the served-document rewrite never read, goes
-    /// to the dead end and nowhere else. The dead end is the test's, so the test counts what
-    /// reaches it.
+    /// to the dead end. The dead end is the test's, so the test counts what reaches it.
     func testAConnectionToAnOutsideNameReachesTheDeadEnd() async throws {
         let counter = try await ConnectionCounter.started()
         let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(
@@ -69,7 +67,7 @@ final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
             """
             const hint = document.createElement("link");
             hint.rel = "preconnect";
-            hint.href = "https://dead-end-probe.example/";
+            hint.href = "https://dead-end-hint.example/";
             document.head.appendChild(hint);
             """,
             arguments: [:],
@@ -80,77 +78,32 @@ final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
         try await EPUBSpreadViewHosting.waitUntil { counter.count > 0 }
     }
 
-    /// The dead end closes what it accepts, so a load routed to it fails at once instead of
-    /// waiting on a proxy that never answers.
-    func testAConnectionToTheDeadEndIsClosedAtOnce() async throws {
-        let deadEnd = try EPUBNetworkDeadEnd()
-
-        let outcome = try await Self.outcomeOfConnecting(to: deadEnd.endpoint)
-
-        XCTAssertEqual(outcome, "closed")
-    }
-
-    /// A released dead end gives its port back, also after it has served a connection: a
-    /// navigator that leaked it would hold a descriptor, a thread or a port for every book opened.
-    func testAReleasedDeadEndStopsListening() async throws {
-        var deadEnd: EPUBNetworkDeadEnd? = try EPUBNetworkDeadEnd()
-        let endpoint = try XCTUnwrap(deadEnd).endpoint
-        let served = try await Self.outcomeOfConnecting(to: endpoint)
-        XCTAssertEqual(served, "closed")
-
-        deadEnd = nil
-
-        // The socket closes on the dead end's queue, after the release returns.
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(15))
-        var outcome = served
-        while outcome != "refused", clock.now < deadline {
-            outcome = try await Self.outcomeOfConnecting(to: endpoint)
+    /// A connection to the dead end fails at once, and a process listening where it points
+    /// receives nothing: one that did would read the outside host names the proxy is asked for.
+    func testAConnectionToTheDeadEndFailsAndReachesNoListener() async throws {
+        guard case let .hostPort(host, port) = EPUBNetworkDeadEnd.unreachable.endpoint else {
+            return XCTFail("The dead end is not a host and a port")
         }
-        XCTAssertEqual(outcome, "refused")
+        let squatter = Squatter(host: "\(host)", port: port.rawValue)
+        defer { squatter.close() }
+
+        let outcome = try await Self.outcomeOfConnecting(to: EPUBNetworkDeadEnd.unreachable.endpoint)
+
+        XCTAssertTrue(outcome.hasPrefix("failed"), outcome)
+        XCTAssertEqual(squatter.acceptedCount(), 0)
     }
 
-    /// The navigator opens the dead end and hands it to the view model, which alone keeps it
-    /// open for as long as its store names the port.
-    func testTheViewModelKeepsItsDeadEndOpen() async throws {
-        weak var handedOver: EPUBNetworkDeadEnd?
-        let (viewModel, endpoint) = try { () throws -> (EPUBNavigatorViewModel, NWEndpoint) in
-            let deadEnd = try EPUBNetworkDeadEnd()
-            handedOver = deadEnd
-            let chapter = Link(href: "chapter.html", mediaType: .html)
-            let viewModel = EPUBNavigatorViewModel(
-                publication: Publication(manifest: Manifest(
-                    metadata: Metadata(title: "Local publication"),
-                    readingOrder: [chapter]
-                )),
-                readingOrder: [chapter],
-                config: .init(),
-                networkDeadEnd: deadEnd
-            )
-            return (viewModel, deadEnd.endpoint)
-        }()
-
-        XCTAssertNotNil(handedOver)
-        let outcome = try await Self.outcomeOfConnecting(to: endpoint)
-        XCTAssertEqual(outcome, "closed")
-        withExtendedLifetime(viewModel) {}
-    }
-
-    /// What a TCP connection to `endpoint` meets: `closed` when it is accepted and closed,
-    /// `refused` when nothing listens, `no answer` when neither happens within five seconds.
+    /// `failed` and the state when a TCP connection to `endpoint` fails or waits, `ready` when it
+    /// is made, `no answer` when neither happens within five seconds.
     private static func outcomeOfConnecting(to endpoint: NWEndpoint) async throws -> String {
         let outcome = Mutex<String?>(nil)
         let connection = NWConnection(to: endpoint, using: .tcp)
         connection.stateUpdateHandler = { state in
             switch state {
             case .ready:
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, isComplete, error in
-                    outcome.withLock { $0 = $0 ?? (isComplete || error != nil ? "closed" : "data") }
-                }
-            case .waiting(.posix(.ECONNREFUSED)), .failed(.posix(.ECONNREFUSED)):
-                outcome.withLock { $0 = $0 ?? "refused" }
+                outcome.withLock { $0 = $0 ?? "ready" }
             case .failed, .waiting:
-                outcome.withLock { $0 = $0 ?? "not accepted: \(state)" }
+                outcome.withLock { $0 = $0 ?? "failed: \(state)" }
             default:
                 break
             }
@@ -167,6 +120,44 @@ final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         return outcome.withLock { $0 } ?? "no answer"
+    }
+}
+
+/// A TCP socket listening on an IPv4 address and port, if the system lets one.
+private final class Squatter {
+    private let descriptor: Int32
+
+    init(host: String, port: UInt16) {
+        descriptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        var reuse: Int32 = 1
+        setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr(host)
+        address.sin_port = port.bigEndian
+        _ = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        _ = listen(descriptor, SOMAXCONN)
+        _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+    }
+
+    /// The connections queued for it, taken now.
+    func acceptedCount() -> Int {
+        var count = 0
+        while true {
+            let connection = accept(descriptor, nil, nil)
+            guard connection >= 0 else { return count }
+            count += 1
+            Darwin.close(connection)
+        }
+    }
+
+    func close() {
+        Darwin.close(descriptor)
     }
 }
 

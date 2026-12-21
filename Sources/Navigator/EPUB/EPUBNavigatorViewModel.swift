@@ -5,7 +5,6 @@
 //
 
 import Foundation
-import Network
 import ReadiumShared
 import UIKit
 import WebKit
@@ -42,9 +41,6 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
     /// The data store of every spread's web view. When the publication is served under the policy,
     /// it is the navigator's own and has no route to a public host: its only proxy is the dead end.
     let websiteDataStore: WKWebsiteDataStore
-
-    /// Kept open for as long as a spread may name it.
-    private let networkDeadEnd: EPUBNetworkDeadEnd
 
     /// Format sniffer used to infer the media type of resources served with
     /// the `server`.
@@ -138,7 +134,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         publication: Publication,
         readingOrder: ReadingOrder,
         config: EPUBNavigatorViewController.Configuration,
-        networkDeadEnd: EPUBNetworkDeadEnd
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable
     ) {
         let assetsDirectory = Bundle.module.resourceURL!.fileURL!
             .appendingPath("Assets/Static", isDirectory: true)
@@ -156,8 +152,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             server: server,
             assetsBaseURL: assetsBaseURL,
             formatSniffer: formatSniffer,
-            networkDeadEnd: networkDeadEnd,
-            websiteDataStore: publication.baseURL == nil ? Self.storeWithNoRoute(to: networkDeadEnd) : .default()
+            websiteDataStore: publication.baseURL == nil ? networkDeadEnd.dataStore() : .default()
         )
 
         if let url = publication.baseURL {
@@ -184,7 +179,6 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         server: WebViewServer,
         assetsBaseURL: any AbsoluteURL,
         formatSniffer: FormatSniffer,
-        networkDeadEnd: EPUBNetworkDeadEnd,
         websiteDataStore: WKWebsiteDataStore
     ) {
         var config = config
@@ -226,7 +220,6 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         self.server = server
         self.assetsBaseURL = assetsBaseURL
         self.formatSniffer = formatSniffer
-        self.networkDeadEnd = networkDeadEnd
         self.websiteDataStore = websiteDataStore
 
         preferences = config.preferences
@@ -251,16 +244,6 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-    }
-
-    /// A store of its own that keeps nothing, whose only proxy is `deadEnd`, with no failover to
-    /// a direct connection.
-    private static func storeWithNoRoute(to deadEnd: EPUBNetworkDeadEnd) -> WKWebsiteDataStore {
-        let store = WKWebsiteDataStore.nonPersistent()
-        var proxy = ProxyConfiguration(httpCONNECTProxy: deadEnd.endpoint)
-        proxy.allowFailover = false
-        store.proxyConfigurations = [proxy]
-        return store
     }
 
     func url(to link: Link) -> AnyURL {
