@@ -8,7 +8,7 @@
 import XCTest
 
 @MainActor
-final class EPUBLocatorNavigationTaskQueueTests: XCTestCase {
+final class EPUBLocatorNavigationTaskQueueTests: XCTestCase, MainActorWaiting {
     func testPreservesLandedAndMissTerminalOutcomes() async {
         let queue = EPUBLocatorNavigationTaskQueue()
 
@@ -328,15 +328,5 @@ final class EPUBLocatorNavigationTaskQueueTests: XCTestCase {
         }
         XCTAssertEqual(outcome, .landed)
         XCTAssertFalse(relayFired)
-    }
-
-    private func waitUntil(_ predicate: @MainActor () -> Bool) async {
-        for _ in 0 ..< 100 {
-            if predicate() {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Condition did not become true")
     }
 }
