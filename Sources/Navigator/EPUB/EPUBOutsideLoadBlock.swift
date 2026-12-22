@@ -4,6 +4,7 @@
 //  available in the top-level LICENSE file of the project.
 //
 
+import CryptoKit
 import WebKit
 
 /// WebKit's own refusal of a page's loads from outside the publication.
@@ -25,27 +26,51 @@ enum EPUBOutsideLoadBlock {
         return "[" + rules.joined(separator: ",") + "]"
     }()
 
-    /// The compiled list; `nil` until `prepare()` has compiled it once in this process.
+    /// Named for its rules, so that a list stored for other rules is never taken for it.
+    static let identifier = "org.readium.epub.outside-load-block."
+        + SHA256.hash(data: Data(source.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+
+    /// The compiled list; `nil` until `prepare()` has loaded or compiled it once in this process.
     static var ruleList: WKContentRuleList?
 
+    /// The preparation under way, which every caller waits for: on iOS 18, two compiles of one
+    /// identifier can fail each other.
+    private static var preparation: Task<Void, Error>?
+
+    /// WebKit gave neither a list nor a reason.
     struct Unavailable: Error {}
 
-    /// Compiles the list. WebKit compiles off the main thread and offers no synchronous way, so
-    /// this runs before the first page is built.
-    static func prepare() async throws {
+    /// Makes the list ready. WebKit offers no synchronous way, so this runs before the first page is
+    /// built.
+    static func prepare(in store: WKContentRuleListStore? = .default()) async throws {
         guard ruleList == nil else {
             return
         }
-        guard
-            let store = WKContentRuleListStore.default(),
-            let compiled = try await store.compileContentRuleList(
-                forIdentifier: "org.readium.epub.outside-load-block",
-                encodedContentRuleList: source
-            )
-        else {
+        let preparation = preparation ?? Task {
+            defer { self.preparation = nil }
+            ruleList = try await storedOrCompiledList(in: store)
+        }
+        self.preparation = preparation
+        try await preparation.value
+    }
+
+    /// A list an earlier launch stored is used as it is: compiling writes to disk, and a full disk
+    /// would otherwise keep every publication from opening. The lookup throws when the store has
+    /// none, or one that another version of WebKit compiled.
+    private static func storedOrCompiledList(in store: WKContentRuleListStore?) async throws -> WKContentRuleList {
+        guard let store else {
             throw Unavailable()
         }
-        ruleList = compiled
+        if let stored = try? await store.contentRuleList(forIdentifier: identifier) {
+            return stored
+        }
+        guard let compiled = try await store.compileContentRuleList(
+            forIdentifier: identifier,
+            encodedContentRuleList: source
+        ) else {
+            throw Unavailable()
+        }
+        return compiled
     }
 }
 
