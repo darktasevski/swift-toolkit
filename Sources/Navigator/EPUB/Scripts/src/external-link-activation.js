@@ -14,8 +14,9 @@
 // redefine what it calls here nor post its message. Its listeners go on the
 // window, in the capture phase, as it runs at document start: no publication script has run yet,
 // so none of its handlers sees the click first, and one that handles an outbound link itself finds
-// the click already cancelled. A link inside a closed shadow root, an SVG `<use>` instance or a
-// frame that may not run script is hidden from them and falls back to the navigation delegate.
+// the click already cancelled. A link inside an SVG `<use>` instance or a frame that may not run
+// script, and before iOS 27 one inside a closed shadow root, is hidden from them and falls back to
+// the navigation delegate.
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";

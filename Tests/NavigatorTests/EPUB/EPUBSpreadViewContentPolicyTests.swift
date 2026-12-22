@@ -14,6 +14,12 @@ import XCTest
 /// does not run, and the navigator's still does.
 @MainActor
 final class EPUBSpreadViewContentPolicyTests: XCTestCase {
+    /// A spread loads nothing until the block on outside loads is ready.
+    override func setUp() async throws {
+        try await super.setUp()
+        try await EPUBOutsideLoadBlock.prepare()
+    }
+
     private static let chapterHREF = "chapter.html"
     private static let facingHREF = "facing.html"
 
@@ -65,9 +71,8 @@ final class EPUBSpreadViewContentPolicyTests: XCTestCase {
     """##
 
     /// A book's `srcdoc` frame is a document WebKit asks the navigation policy about. It inherits
-    /// the publication's policy, and its markup went through the served-document rewrite, which
-    /// writes the attribute back escaped without changing what it holds.
-    func testASrcdocFrameLoadsUnderThePolicyWithItsContentRewritten() async throws {
+    /// the publication's policy, and shows what the book wrote.
+    func testASrcdocFrameLoadsUnderThePolicyAsTheBookWroteIt() async throws {
         let fixture = makeFixture(layout: .reflowable, chapter: Self.srcdocChapter)
         let spreadView = EPUBReflowableSpreadView(viewModel: fixture.viewModel, spread: fixture.spread, scripts: [], animatedLoad: false)
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
@@ -100,10 +105,10 @@ final class EPUBSpreadViewContentPolicyTests: XCTestCase {
         XCTAssertEqual(found, [
             "url": "about:srcdoc",
             "text": #"Café & <b> "quoted" it's"#,
-            "external": "x-hearth-outbound:https://example.invalid/srcdoc?a=1&b=2",
+            "external": "https://example.invalid/srcdoc?a=1&b=2",
             "internal": "chapter2.html",
-            "deep": "x-hearth-outbound:https://example.invalid/deep",
-            "hints": "0",
+            "deep": "https://example.invalid/deep",
+            "hints": "1",
             "scriptRan": "no",
         ])
     }

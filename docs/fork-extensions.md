@@ -132,14 +132,14 @@ available to WebKit for link requests it delivers through that delegate.
 
 A click on a link in a reflowable EPUB started a main-frame navigation, and WebKit connected to the target's host while it handled the click, before `webView(_:decidePolicyFor:decisionHandler:)` could cancel the navigation: the reader reached the host before a host app that confirms outbound links (Reader app #3016) had asked. Measured with a loopback listener: an accept at the tap, no bytes, the real request only on Open. A fixed-layout EPUB (its page is an iframe) and the PDF navigator did not connect.
 
-`external-link-activation.js` now cancels the click of a link whose scheme or host differs from the document's, after posting its URL. It runs in its own content world, so a publication script can neither redefine what it calls nor post its message, and its listeners go on the window in the capture phase as it runs at document start, before any publication script. No publication script runs in a document served under the publication policy (its Content-Security-Policy allows no script to load or start), so the world and the capture phase matter for a publication served from its own base URL, the one kind whose scripts run. There two consequences follow, accepted: a publication script that handles an outbound link itself (cancels the click and shows something) now also raises the host's confirmation, and its handlers find the click already cancelled, so one that ignores cancelled clicks never runs for an outbound link. If the message cannot be posted the click is left to WebKit, so the navigation policy still asks. The policy also stays the path for what the script cannot see — a link inside a closed shadow root, a link an SVG `<use>` instances, a frame that may not run script — and for scripted navigation. Under the publication policy such a link was served wrapped and the web view's only proxy is a dead end, so nothing connects; a publication served from its own base URL connects before the policy asks. The Swift side has the last word on "internal": a posted URL the publication base holds opens inside the book. Design record: [ADR-0186 in the host repository](../../docs/ADR/0186-converted-container-link-disposition.md).
+`external-link-activation.js` now cancels the click of a link whose scheme or host differs from the document's, after posting its URL. It runs in its own content world, so a publication script can neither redefine what it calls nor post its message, and its listeners go on the window in the capture phase as it runs at document start, before any publication script. No publication script runs in a document served under the publication policy (its Content-Security-Policy allows no script to load or start), so the world and the capture phase matter for a publication served from its own base URL, the one kind whose scripts run. There two consequences follow, accepted: a publication script that handles an outbound link itself (cancels the click and shows something) now also raises the host's confirmation, and its handlers find the click already cancelled, so one that ignores cancelled clicks never runs for an outbound link. If the message cannot be posted the click is left to WebKit, so the navigation policy still asks. The policy also stays the path for what the script cannot see — a link an SVG `<use>` instances, a frame that may not run script, and before iOS 27 a link inside a closed shadow root — and for scripted navigation. From iOS 27 the script's world is allowed into closed shadow roots (`WKContentWorld.Configuration.allowAccessingClosedShadowRoots`). Before that, WebKit connects while it handles a click on an HTML link in one, whatever the web view's content rules say (`HTMLAnchorElement::handleClick`; measured on macOS 26.7.3). Under the publication policy that connection goes to the dead-end proxy for a public host, and to the host for a private address. A publication served from its own base URL connects before the policy asks. The Swift side has the last word on "internal": a posted URL the publication base holds opens inside the book. Design record: [ADR-0186 in the host repository](../../docs/ADR/0186-converted-container-link-disposition.md).
 
 ### New files
 
 | Path | Purpose | Upstream-PR-ready? |
 | --- | --- | --- |
 | `Sources/Navigator/EPUB/Scripts/src/external-link-activation.js` | Built into its own bundle, `readium-external-link-activation.js`. Cancels a click or `auxclick` — any button but the right one, as WebKit activates links with — on a link leaving the publication, after posting `externalLinkActivated` with its URL. A link is what WebKit treats as one: an HTML `a`/`area` with an `href`, an SVG `a` with `href` or `xlink:href`, a MathML element with `href`; the search walks `composedPath()` outward past an `a` with no `href`, so a link in an open shadow root counts. Leaves alone a `javascript:` link and one on the document's own scheme and host; "own" is the document's `location`, never a `<base href>`, and for an `about:srcdoc` or `about:blank` frame its embedder's. | Yes. |
-| `Sources/Navigator/EPUB/EPUBExternalLinkActivationBridge.swift` | Installs the bundle as a document-start user script in the `ReadiumExternalLinkActivation` content world and registers `externalLinkActivated` in that world only. | Yes. |
+| `Sources/Navigator/EPUB/EPUBExternalLinkActivationBridge.swift` | Installs the bundle as a document-start user script in the `ReadiumExternalLinkActivation` content world and registers `externalLinkActivated` in that world only. From iOS 27 that world sees into closed shadow roots. | Yes. |
 | `Sources/Navigator/EPUB/EPUBSpreadView+ExternalLinkActivation.swift` | Handles the message: a URL the publication base holds goes to `spreadView(_:didTapOnInternalLink:clickEvent:)`, any other to `spreadView(_:didTapOnExternalURL:)`; a body without a usable `href` is reported as `malformedLinkActivationBody` to `EPUBPageWorldLog`. | No — it reports to the fork-only `EPUBPageWorldLog`; upstream would need its own logging in its place. |
 
 ### Modified upstream files
@@ -486,18 +486,25 @@ a remote stylesheet or image, a resource hint, a frame or form navigation, and t
 makes for a link's host when the link is touched, which happens before the click that
 `external-link-activation.js` cancels. These stop that.
 
-- **The web views have no route to a public host.** Every spread's web view uses the navigator's
-  own data store, which keeps nothing and whose only proxy is an address no TCP connection can be
-  made to, `EPUBNetworkDeadEnd.unreachable`, with no failover to a direct connection. So a load to
-  a public host fails at once, and no process can listen at the address to read the host names the
-  proxy would be asked for. The navigator opens no socket for it: a sandboxed Mac app may not
-  listen, even on loopback, without the `com.apple.security.network.server` entitlement. This
-  layer does not read the book, so what the rewrite misreads still reaches no public host. Three
-  things pass it by: a private address on the reader's own network, which is contacted directly
-  whatever the proxy; on iOS 18's WebKit, the lookup for a touched link's host, which the rewrite
-  alone stops there; and WebRTC, which opens its own connections, and which only a script can
-  start. The last two were read in WebKit's source, not measured. A publication served from its own
-  base URL keeps the default store.
+- **WebKit refuses a page's loads from outside the publication.** Every spread's web view carries one
+  `WKContentRuleList`, `EPUBOutsideLoadBlock`, that blocks every URL but those on `readium:`, `data:`,
+  `blob:` and `about:`. WebKit checks it before a load connects, so nothing reads or edits the book: a
+  hint, a page an XSL transform builds, a document the manifest mislabels and markup nobody foresaw
+  are refused alike, on a private address as on a public one. From WebKit 7621.2 (iOS 18.5, macOS
+  15.5; WebKit bug 289572) the list also covers `<link rel="preconnect">` and the lookup of a link's
+  host when the link is touched, which is why the package requires iOS 18.5. WebKit compiles the list
+  asynchronously, so the navigator prepares it before it builds its first spread, and a spread built
+  without it loads nothing. A long press looks up nothing only while the web view's
+  `allowsLinkPreview` is false: the system's preview loads the link itself. The list does not cover
+  the connection a link's own click makes; cancelling the click does (see the click section above).
+- **The web views have no route to a public host.** Beneath the block, every spread's web view uses
+  the navigator's own data store, which keeps nothing and whose only proxy is an address no TCP
+  connection can be made to, `EPUBNetworkDeadEnd.unreachable`, with no failover to a direct
+  connection. A load to a public host that WebKit let through fails at once, and no process can
+  listen at the address to read the host names the proxy would be asked for. A private address is
+  contacted directly, whatever the proxy, and WebRTC opens its own connections (read in WebKit's
+  source, not measured), though only a script can start one. A publication served from its own base
+  URL keeps the default store and is not blocked.
 - **A `Content-Security-Policy` on every publication response.** No script in the book starts, and
   every load is limited to the publication's own scheme and `data:`. Asset responses carry none.
   `'unsafe-eval'` stays for the fixed-layout wrapper, which evaluates into its iframe's page.
@@ -507,35 +514,8 @@ makes for a link's host when the link is touched, which happens before the click
   load: the fixed-layout wrapper uses the first, second and fourth, and a book's `<iframe srcdoc>`
   the third. A link activation is handed to the delegate. Anything else is cancelled and nobody is
   told.
-- **A served HTML or XML document is rewritten.** A `<link>` resource hint naming an outside host
-  is removed. An `href` naming an outside host is served as `x-hearth-outbound:` plus its absolute
-  URL, which has no host to look up, and the wrapper comes off once wherever a link URL reaches
-  Swift. The markup a `srcdoc` attribute holds gets the same rewrite, to eight levels; a deeper one
-  is served empty.
-- **Only a document the rewrite finds nothing in is served.** The rewrite judges tags no parser
-  opens, and an edit to one of them can change how a real tag around it reads, so a rewritten
-  document is read again until a pass finds nothing. One that four passes do not settle is served
-  empty.
-- **What `srcdoc` documents cost is bounded.** Overlapping tags can own one `srcdoc` at every depth,
-  and each re-quoting escapes the last one's escapes, so the bytes read for `srcdoc` documents and
-  the bytes written for them each count against a budget sized by the chapter, over every pass.
-  Past either, a `srcdoc` is served empty.
-- **The rewrite never decides where markup is not.** An XML document (XHTML, SVG and every other
-  XML media type) is read by XML's grammar, which says exactly where a comment, a CDATA section and
-  a processing instruction end, and it is served without its internal subset, which could define an
-  entity holding a link or a tag. An HTML document, and every `srcdoc` document, has no skipped
-  spans: every tag a parser can open is judged, in a comment or raw text too, because agreeing
-  with the HTML parser about where those end means mirroring its error recovery. After a start
-  tag's `<`, reading goes on after the next `>`: no parser state comes back to markup without
-  one (WHATWG HTML § Tokenization; in XML a `<` inside a tag is fatal). A link-shaped
-  string in such a span is rewritten with the rest. An `href` is judged on every element, since
-  which elements are links depends on their namespace. A construct that never ends hides nothing:
-  reading goes on inside it.
-- **The response states the charset the rewrite read the document in.** `utf-16le` or `utf-16be`
-  for a document that starts with a byte order mark or the UTF-16 bytes of `<?`, `utf-8` for bytes
-  that are UTF-8, `windows-1252` for any other. The manifest's own `charset` parameter is not sent
-  for such a document, and the document is answered whole even when a byte range is asked for,
-  since only the whole document tells its encoding.
+- **An image tap hands over only the book's images.** A refused image keeps its box, which can
+  still be tapped, and the host app reads the URL it is handed.
 - **A refused stylesheet settles readiness.** A `<link>` the policy refuses never gets a `sheet`, so
   the waits that poll for one treat a stylesheet from outside the policy's stylesheet sources as
   settled. One function, `isStylesheetSettled`, decides it for every wait. Each wait is handed those
@@ -543,44 +523,37 @@ makes for a link's host when the link is touched, which happens before the click
   publication served from its own base URL carries no policy, and its waits are handed `null`, which
   refuses nothing.
 
-Two limits. The rewrite reads bytes, so an 8-bit legacy encoding passes through it undecoded, and
-is answered as `windows-1252`, which misreads the text of a page in any other legacy encoding; a
-UTF-16 document is read as UTF-8 and written back in its own byte order, which drops an odd last
-byte and turns an unpaired surrogate into U+FFFD. And a reflowable document that is not UTF-8 still
-goes through `Resource.mapAsString` for Readium CSS after the rewrite, as it did before.
-
 | File | Change |
 | --- | --- |
 | `Sources/Navigator/EPUB/EPUBPublicationContentSecurityPolicy.swift` (new) | The header's value, from the scheme publication resources are served on, and `stylesheetSources(scheme:)`, the stylesheet sources its `style-src` names. |
 | `Sources/Navigator/EPUB/EPUBSpreadView+StylesheetSources.swift` (new) | `publicationStylesheetSources`; `stylesheetSourcesArgument(_:)`, which passes `null` where no policy applies; and `initAnchorTracking(in:anchorIds:stylesheetSources:)`, the one Swift call of `readium.initAnchorTracking`, whose sources parameter has no default. |
 | `Sources/Navigator/EPUB/Scripts/src/stylesheet-settlement.js` (new) | `isStylesheetSettled(link, stylesheetSources)`: the link has a sheet, or its URL's protocol is outside the sources. Imported by `anchor-tracking.js`, exposed as `readium.isStylesheetSettled` by `index-reflowable.js` and as `spread.isStylesheetSettled` by both `index-fixed-wrapper-*.js`. |
 | `Sources/Navigator/EPUB/EPUBSpreadView+NavigationAdmission.swift` (new) | `navigationAdmission(for:navigationType:isMainFrame:issuedMainFrameLoad:publicationBaseURL:)`, a pure function, and `navigationPolicy(for:)`, which makes the delegate calls. |
-| `Sources/Navigator/EPUB/EPUBServedDocumentRewrite.swift` (new) | The hint removal, the `href` wrap, the internal-subset removal and the `srcdoc` recursion, over bytes. `Syntax(mediaType:)` picks the grammar, and is `nil` for a media type WebKit does not render as a document. It reads an `href` as the page parser does: character references, `https:host`, backslashes, embedded tabs and newlines. WebKit versions disagree about a backslash on the publication's own scheme, so an `href` that any of them reads as another host (`\\host`, `//publication\@host`) is wrapped. After each `>`, the first `<` that can open a tag is read as one (in HTML, a `<` and a letter; in XML, any `<` but `<!`, `</`, `<?` and a `<` before whitespace), and a `>` in a quoted value lets tags overlap: `StartTagReader` reads each attribute once, for the first tag to reach it, so a pass reads the document once, and edits are collected and applied in document order, the one that starts first winning. `settled(_:)` repeats the pass, and `SrcdocBudget` bounds what `srcdoc` documents are read and written for. Any URL with a host is wrapped, `file:` and the wrapper's own scheme included, because WebKit looks up the host of a touched link whatever its scheme. |
-| `Sources/Navigator/EPUB/EPUBServedDocumentEncoding.swift` (new) | The encoding the rewrite reads a document in, and `stated(in:for:)`, the media type the server answers with for it. |
+| `Sources/Navigator/EPUB/EPUBOutsideLoadBlock.swift` (new) | The rules, `prepare()`, which compiles them once a process, and the public `EPUBNavigatorViewController.prepareOutsideLoadBlock()`, for a host that wants a failure before it presents a book. |
 | `Sources/Navigator/EPUB/EPUBNetworkDeadEnd.swift` (new) | `unreachable`, an IPv4 multicast address, which TCP cannot connect to and nothing can listen on; `dataStore()`, the non-persistent store whose only proxy is the dead end; `init(endpoint:)`, for a test that listens where it points. |
-| `Sources/Navigator/EPUB/EPUBOutboundLinkWrapper.swift` (new) | `unwrap(_:)`. A URL wrapped twice is unwrapped once. |
-| `Sources/Navigator/EPUB/WebViewServer.swift` (upstream file) | `serve(at:contentSecurityPolicy:handler:)`; the value rides on the `.resources` route and is set as a header in `respond`. A route with a policy passes `statesCharset` to `serveResource`, which then answers a judged document whole, with `EPUBServedDocumentEncoding.stated(in:for:)` as its media type. |
-| `Sources/Navigator/EPUB/EPUBNavigatorViewModel.swift` (upstream file) | Passes the policy when it registers the publication route, and keeps its stylesheet sources in `publicationStylesheetSources` (nil for a publication with its own base URL); `serve(href:)` rewrites every document `EPUBServedDocumentRewrite.Syntax` names a grammar for, after repair and before Readium CSS, so the navigator's own links are never judged. The repair and rewrite closures are `@Sendable`, so they run where the resource is read and not on the main actor. Its publication initializer takes an `EPUBNetworkDeadEnd`, `.unreachable` unless a test passes its own, and sets `websiteDataStore`: the dead end's `dataStore()` for the publication route, `.default()` for a publication with its own base URL. |
-| `Sources/Navigator/EPUB/EPUBSpreadView.swift` (upstream file) | Its configuration takes the view model's `websiteDataStore`; `issueMainFrameLoad(of:_:)` records the URL of the load the spread issues; `webView(_:decidePolicyFor:decisionHandler:)` answers with `navigationPolicy(for:navigationType:isMainFrame:)`, which calls the admission function with it; a navigation with no target frame is judged as the main frame is. The URL is forgotten when `webView(_:didStartProvisionalNavigation:)` reports the current generation's own navigation, which `issueMainFrameLoad` records, or when no load is issued: a fixed-layout spread issues every wrapper load with one URL, and a superseded load WebKit asks about late must not use up the current one's admission. `lastClick` is `private(set)`. |
+| `Sources/Navigator/EPUB/WebViewServer.swift` (upstream file) | `serve(at:contentSecurityPolicy:handler:)`; the value rides on the `.resources` route and is set as a header in `respond`. |
+| `Sources/Navigator/EPUB/EPUBNavigatorViewModel.swift` (upstream file) | Passes the policy when it registers the publication route, and keeps its stylesheet sources in `publicationStylesheetSources` (nil for a publication with its own base URL); `blocksOutsideLoads` is true for a publication on that route. The repair closure is `@Sendable`, so it runs where the resource is read and not on the main actor. Its publication initializer takes an `EPUBNetworkDeadEnd`, `.unreachable` unless a test passes its own, and sets `websiteDataStore`: the dead end's `dataStore()` for the publication route, `.default()` for a publication with its own base URL. |
+| `Sources/Navigator/EPUB/EPUBSpreadView.swift` (upstream file) | Its configuration takes the view model's `websiteDataStore` and `EPUBOutsideLoadBlock`'s rules, and `mayLoadPages` makes `issueMainFrameLoad` fail when it should have the rules and has none; `issueMainFrameLoad(of:_:)` records the URL of the load the spread issues; `webView(_:decidePolicyFor:decisionHandler:)` answers with `navigationPolicy(for:navigationType:isMainFrame:)`, which calls the admission function with it; a navigation with no target frame is judged as the main frame is. The URL is forgotten when `webView(_:didStartProvisionalNavigation:)` reports the current generation's own navigation, which `issueMainFrameLoad` records, or when no load is issued: a fixed-layout spread issues every wrapper load with one URL, and a superseded load WebKit asks about late must not use up the current one's admission. `lastClick` is `private(set)`. `didActivateImage(_:)` drops an image the publication base does not hold. |
+| `Sources/Navigator/EPUB/EPUBNavigatorViewController.swift` (upstream file) | `viewDidLoad` prepares the block after the positions and before the first spread. |
 | `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift`, `EPUBFixedSpreadView.swift`, `EPUBNavigatorViewController.swift` (upstream files), `Scripts/src/anchor-tracking.js` | Each wait that polls `link.sheet` asks `isStylesheetSettled`, passing the policy's stylesheet sources: the reflowable wait through `readium.`, the fixed wait through `spread.`, and `anchor-tracking.js` by import, so `readium.initAnchorTracking` takes the sources as its second argument. Both anchor-tracking starts, at spread load and at reinjection, go through `initAnchorTracking(in:anchorIds:stylesheetSources:)`. |
 | `Sources/Navigator/EPUB/Scripts/src/index-reflowable.js`, `index-fixed-wrapper-one.js`, `index-fixed-wrapper-two.js` (upstream files) and their bundles `readium-reflowable.js`, `readium-fixed-wrapper-one.js`, `readium-fixed-wrapper-two.js` | Expose `isStylesheetSettled` to the native waits; the bundles are re-emitted by `pnpm run bundle`. |
-| `Sources/Navigator/EPUB/EPUBSpreadView+ExternalLinkActivation.swift`, `EPUBSpreadView+LinkContextMenu.swift` | Unwrap the URL before the publication-base check. |
-| `Tests/NavigatorTests/EPUB/EPUBSpreadViewNetworkDeadEndTests.swift` (new) | 4 tests: a spread of either layout uses the view model's store, non-persistent, with one proxy and no failover; a publication with its own base URL keeps the default store; a resource hint added after load, which the policy does not cover and the rewrite never read, reaches a dead end the test listens on; nothing can listen at `unreachable`, and a connection to it fails. |
-| `Tests/NavigatorTests/EPUB/EPUBSpreadViewNavigationAdmissionTests.swift` (new) | 18 tests: the admission table; a load issued before WebKit asked about the last, admitted until its own navigation starts; and a load that starts no navigation, which leaves nothing admitted. |
-| `Tests/NavigatorTests/EPUB/EPUBSpreadViewContentPolicyTests.swift` (new) | 5 hosted tests: no book script runs on a current, preloaded or rebuilt spread; a `srcdoc` frame loads under the policy with its content rewritten; a refresh in the main frame leaves the spread on its document; one-page and two-page fixed spreads still run the wrapper's script. |
-| `Tests/NavigatorTests/EPUB/EPUBNavigatorViewModelServedResourceTests.swift`, `EPUBSpreadViewCommandOutcomeTests.swift`, `EPUBSpreadViewExternalLinkActivationTests.swift`, `EPUBSpreadViewLinkContextMenuTests.swift` | The header on full and partial responses, the rewrite in each encoding and by each grammar, the charset a judged document is answered with, the inputs whose first rewrite creates a live outside link, a document the passes do not settle, the `srcdoc` depth cap and both budgets, what a document built to be read many times costs, a refused stylesheet, and one the rewrite wrapped, reaching readiness and not delaying anchor tracking, and the unwrap at each entry. |
+| `Tests/NavigatorTests/EPUB/EPUBSpreadViewNetworkDeadEndTests.swift` (new) | 4 tests: a spread of either layout uses the view model's store, non-persistent, with one proxy and no failover; a publication with its own base URL keeps the default store; with the outside-load block left out, a resource hint added after load reaches a dead end the test listens on; nothing can listen at `unreachable`, and a connection to it fails. |
+| `Tests/NavigatorTests/EPUB/EPUBSpreadViewNavigationAdmissionTests.swift` (new) | 14 tests: the admission table; a load issued before WebKit asked about the last, admitted until its own navigation starts; and a load that starts no navigation, which leaves nothing admitted. |
+| `Tests/NavigatorTests/EPUB/EPUBSpreadViewOutsideLoadBlockTests.swift` (new), `ConnectionCounter.swift` (new) | 5 tests: five chapters that each connect to a listener without the block (a hint, one an XSL transform builds, one Readium CSS uncovers in a comment, one in a `srcdoc` frame, one in a mislabelled frame) connect to nothing with it; a click on a link in a closed shadow root connects when WebKit handles it and not when the script does (iOS 27 on); the publication's own stylesheet, image and frame load; a spread built before the block is ready loads nothing; a publication with its own base URL is not blocked. |
+| `Tests/NavigatorTests/EPUB/EPUBSpreadViewImageActivationTests.swift` (new) | 1 test: of four tapped images only the packaged one reaches the delegate. |
+| `Tests/NavigatorTests/EPUB/EPUBSpreadViewContentPolicyTests.swift` (new) | 5 hosted tests: no book script runs on a current, preloaded or rebuilt spread; a `srcdoc` frame loads under the policy as the book wrote it; a refresh in the main frame leaves the spread on its document; one-page and two-page fixed spreads still run the wrapper's script. |
+| `Tests/NavigatorTests/EPUB/EPUBNavigatorViewModelServedResourceTests.swift`, `EPUBSpreadViewCommandOutcomeTests.swift` | The header on full and partial responses, the repair off the main actor, and a refused stylesheet reaching readiness and not delaying anchor tracking. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewExternalLinkClickTests.swift` | Its fixture builds from the test's own page world what a book script used to build, since the policy stops a script in the chapter. |
 
-Upstreamable: not as it stands. Upstream runs publication scripts, and the wrapper's scheme is the
-host app's. On a merge, keep the `contentSecurityPolicy` argument through `WebViewServer`'s
-`serve`, `.resources` and `respond`, the `statesCharset` argument and the whole-document answer in
-`serveResource`, the rewrite step's place in `serve(href:)` between repair and
-Readium CSS, the URL every `issueMainFrameLoad` call passes, the single `navigationAdmission` call in
-the navigation policy, the `isStylesheetSettled` call in both spread views' stylesheet waits and in
-`anchor-tracking.js`, its export from the reflowable and both fixed-wrapper entries, and the
-`stylesheetSources` argument each wait and `initAnchorTracking(in:anchorIds:stylesheetSources:)`
-receive, the `websiteDataStore` line in `EPUBSpreadView`'s configuration, and the
-`websiteDataStore` argument the view model's publication initializer passes.
+Upstreamable: not as it stands. Upstream runs publication scripts and lets a publication load from
+outside. On a merge, keep the `contentSecurityPolicy` argument through `WebViewServer`'s `serve`,
+`.resources` and `respond`, the rules and the `websiteDataStore` line in `EPUBSpreadView`'s
+configuration, the `mayLoadPages` guard in `issueMainFrameLoad`, the `prepare()` call before the
+navigator's first spread, the URL every `issueMainFrameLoad` call passes, the single
+`navigationAdmission` call in the navigation policy, the `isStylesheetSettled` call in both spread
+views' stylesheet waits and in `anchor-tracking.js`, its export from the reflowable and both
+fixed-wrapper entries, and the `stylesheetSources` argument each wait and
+`initAnchorTracking(in:anchorIds:stylesheetSources:)` receive.
 
 ## Upstream-rebase guidance
 

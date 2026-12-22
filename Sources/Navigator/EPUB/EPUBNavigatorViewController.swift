@@ -560,8 +560,16 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         // the current resource. We can use this to go to the next resource.
         view.accessibilityTraits.insert(.causesPageTurn)
 
-        Task { [weak self, loadPositionsByReadingOrder] in
+        Task { [weak self, viewModel, loadPositionsByReadingOrder] in
             let positions = await loadPositionsByReadingOrder()
+            if viewModel.blocksOutsideLoads {
+                do {
+                    try await EPUBOutsideLoadBlock.prepare()
+                } catch {
+                    // Every spread refuses to load without it.
+                    EPUBPageWorldLog.report(.outsideLoadBlockFailed, withholding: error)
+                }
+            }
             self?.initialize(with: positions)
         }
     }

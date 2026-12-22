@@ -13,6 +13,12 @@ import XCTest
 /// message body carries the link's absolute URL, as the page's `URL` parser serialized it.
 @MainActor
 final class EPUBSpreadViewExternalLinkActivationTests: XCTestCase {
+    /// A spread loads nothing until the block on outside loads is ready.
+    override func setUp() async throws {
+        try await super.setUp()
+        try await EPUBOutsideLoadBlock.prepare()
+    }
+
     private var logger: CapturingLogger!
     private var priorLogger: LoggerType?
     private var priorMinimumSeverityLevel: SeverityLevel?
@@ -58,65 +64,6 @@ final class EPUBSpreadViewExternalLinkActivationTests: XCTestCase {
         XCTAssertEqual(idn.absoluteString, "https://xn--bcher-kva.example/")
         let ipv6 = try XCTUnwrap(EPUBSpreadView.externalLinkURL(from: ["href": "https://[::1]:8443/p"]))
         XCTAssertEqual(ipv6.absoluteString, "https://[::1]:8443/p")
-    }
-
-    // MARK: - Wrapped outbound links
-
-    /// An outbound link is served as `x-hearth-outbound:` plus its URL, so the page reports it
-    /// wrapped. The wrapper comes off before anything judges the URL.
-    func testAWrappedHrefCarriesTheLinksRealURL() throws {
-        let url = try XCTUnwrap(EPUBSpreadView.externalLinkURL(from: ["href": "x-hearth-outbound:https://example.com/a?t=1#f"]))
-        XCTAssertEqual(url.absoluteString, "https://example.com/a?t=1#f")
-    }
-
-    func testTheWrapperSchemeIsMatchedInAnyCase() throws {
-        let url = try XCTUnwrap(EPUBSpreadView.externalLinkURL(from: ["href": "X-Hearth-Outbound:https://example.com/"]))
-        XCTAssertEqual(url.absoluteString, "https://example.com/")
-    }
-
-    /// One layer comes off. What is left is not `http(s)`, so the app's disclosure refuses it.
-    func testAnHrefWrappedTwiceIsUnwrappedOnce() throws {
-        let url = try XCTUnwrap(EPUBSpreadView.externalLinkURL(from: ["href": "x-hearth-outbound:x-hearth-outbound:https://example.com/"]))
-        XCTAssertEqual(url.absoluteString, "x-hearth-outbound:https://example.com/")
-    }
-
-    /// Wrapping buys a `javascript:` URL nothing: it arrives as the bare one would.
-    func testAWrappedJavascriptHrefArrivesAsTheBareOneWould() throws {
-        let wrapped = try XCTUnwrap(EPUBSpreadView.externalLinkURL(from: ["href": "x-hearth-outbound:javascript:void(0)"]))
-        let bare = try XCTUnwrap(EPUBSpreadView.externalLinkURL(from: ["href": "javascript:void(0)"]))
-        XCTAssertEqual(wrapped, bare)
-    }
-
-    func testAWrapperAroundNothingCarriesItself() throws {
-        let url = try XCTUnwrap(EPUBSpreadView.externalLinkURL(from: ["href": "x-hearth-outbound:"]))
-        XCTAssertEqual(url.absoluteString, "x-hearth-outbound:")
-    }
-
-    func testAWrappedActivationHandsTheRealURLToTheDelegate() throws {
-        let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(chapter: "<!doctype html><html><body>Chapter</body></html>")
-        let delegate = RecordingSpreadDelegate()
-        spreadView.delegate = delegate
-
-        spreadView.didActivateExternalLink(["href": "x-hearth-outbound:https://example.com/a"])
-
-        XCTAssertEqual(delegate.externalURLs, try [XCTUnwrap(URL(string: "https://example.com/a"))])
-        XCTAssertEqual(delegate.internalLinks, [])
-    }
-
-    /// The publication base is asked about the real URL, so a wrapped link into the book opens
-    /// inside it.
-    func testAWrappedActivationInsideThePublicationOpensInsideIt() throws {
-        let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(chapter: "<!doctype html><html><body>Chapter</body></html>")
-        let delegate = RecordingSpreadDelegate()
-        spreadView.delegate = delegate
-        let base = try XCTUnwrap(spreadView.viewModel.publicationBaseURL)
-
-        spreadView.didActivateExternalLink([
-            "href": "x-hearth-outbound:" + base.url.appendingPathComponent("chapter2.html").absoluteString,
-        ])
-
-        XCTAssertEqual(delegate.internalLinks, ["chapter2.html"])
-        XCTAssertEqual(delegate.externalURLs, [])
     }
 
     func testAnActivationHandsTheURLToTheDelegate() throws {

@@ -13,6 +13,12 @@ import XCTest
 /// preview; a link inside the publication offers nothing.
 @MainActor
 final class EPUBSpreadViewLinkContextMenuTests: XCTestCase {
+    /// A spread loads nothing until the block on outside loads is ready.
+    override func setUp() async throws {
+        try await super.setUp()
+        try await EPUBOutsideLoadBlock.prepare()
+    }
+
     /// Built the way `WebViewServer.serve(at:handler:)` builds a publication base.
     private let base = AnyURL(string: "readium://publication/")!.absoluteURL!
 
@@ -40,39 +46,6 @@ final class EPUBSpreadViewLinkContextMenuTests: XCTestCase {
     func testAJavascriptLinkHasNoMenu() throws {
         let url = try XCTUnwrap(URL(string: "JavaScript:void(0)"))
         XCTAssertNil(EPUBSpreadView.outboundLinkURL(for: url, publicationBaseURL: base))
-    }
-
-    // MARK: - Wrapped outbound links
-
-    /// An outbound link is served as `x-hearth-outbound:` plus its URL, which is what WebKit
-    /// reports for the element. The menu opens the real URL.
-    func testAWrappedLinkOpensItsRealURL() throws {
-        let wrapped = try XCTUnwrap(URL(string: "x-hearth-outbound:https://example.com/page?x=1#f"))
-        let real = try XCTUnwrap(URL(string: "https://example.com/page?x=1#f"))
-        XCTAssertEqual(EPUBSpreadView.outboundLinkURL(for: wrapped, publicationBaseURL: base), real)
-    }
-
-    func testAWrappedLinkInsideThePublicationHasNoMenu() throws {
-        let url = try XCTUnwrap(URL(string: "x-hearth-outbound:readium://publication/chapter2.xhtml"))
-        XCTAssertNil(EPUBSpreadView.outboundLinkURL(for: url, publicationBaseURL: base))
-    }
-
-    func testAWrappedJavascriptLinkHasNoMenu() throws {
-        let url = try XCTUnwrap(URL(string: "x-hearth-outbound:JavaScript:void(0)"))
-        XCTAssertNil(EPUBSpreadView.outboundLinkURL(for: url, publicationBaseURL: base))
-    }
-
-    /// One layer comes off. What is left is not `http(s)`, so the app's disclosure refuses it.
-    func testALinkWrappedTwiceIsUnwrappedOnce() throws {
-        let twice = try XCTUnwrap(URL(string: "x-hearth-outbound:x-hearth-outbound:https://example.com/"))
-        let once = try XCTUnwrap(URL(string: "x-hearth-outbound:https://example.com/"))
-        XCTAssertEqual(EPUBSpreadView.outboundLinkURL(for: twice, publicationBaseURL: base), once)
-    }
-
-    func testTheHookOpensAWrappedLinksRealURL() throws {
-        let spreadView = makeSpreadView()
-        let wrapped = try XCTUnwrap(URL(string: "x-hearth-outbound:https://example.com/page"))
-        XCTAssertNotNil(spreadView.linkContextMenuConfiguration(forLinkURL: wrapped))
     }
 
     func testTheOutboundMenuHasExactlyTheOneSuppliedItem() {

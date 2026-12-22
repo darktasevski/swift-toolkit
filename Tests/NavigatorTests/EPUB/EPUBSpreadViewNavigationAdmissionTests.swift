@@ -14,6 +14,12 @@ import XCTest
 /// and everything else is cancelled.
 @MainActor
 final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
+    /// A spread loads nothing until the block on outside loads is ready.
+    override func setUp() async throws {
+        try await super.setUp()
+        try await EPUBOutsideLoadBlock.prepare()
+    }
+
     /// Built the way `WebViewServer.serve(at:handler:)` builds a publication base.
     private let base = AnyURL(string: "readium://publication/")!.absoluteURL!
 
@@ -83,7 +89,7 @@ final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
         )
     }
 
-    /// A book's `<iframe srcdoc>` document. Its markup was rewritten when its parent was served.
+    /// A book's `<iframe srcdoc>` document.
     func testASrcdocDocumentLoadsInAChildFrameOnly() throws {
         for type in automaticTypes {
             XCTAssertEqual(try admission("about:srcdoc", type, mainFrame: false), .admit, "type \(type.rawValue)")
@@ -130,7 +136,6 @@ final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
             "javascript:void(0)",
             "data:text/html,<p>x</p>",
             "file:///etc/hosts",
-            "x-hearth-outbound:https://example.com/",
         ]
         for url in outside {
             for type in automaticTypes {
@@ -155,45 +160,6 @@ final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
     func testAFrameDocumentInTheMainFrameIsCancelled() throws {
         XCTAssertEqual(try admission("about:blank", .other), .cancel)
         XCTAssertEqual(try admission("blob:readium://publication/6f1c2a3e-0000-4000-8000-000000000000", .other), .cancel)
-    }
-
-    // MARK: - Wrapped outbound links
-
-    func testAnActivatedWrappedLinkIsUnwrappedBeforeTheCheck() throws {
-        let url = try XCTUnwrap(URL(string: "https://example.com/a?t=1"))
-        XCTAssertEqual(
-            try admission("x-hearth-outbound:https://example.com/a?t=1", .linkActivated),
-            .externalLink(url)
-        )
-    }
-
-    func testAnActivatedWrappedPublicationLinkTakesTheInternalPath() throws {
-        XCTAssertEqual(
-            try admission("x-hearth-outbound:readium://publication/chapter2.xhtml", .linkActivated),
-            .internalLink("chapter2.xhtml")
-        )
-    }
-
-    /// One layer comes off. What is left is still wrapped, so it is not `http(s)` and the app's
-    /// disclosure refuses it.
-    func testALinkWrappedTwiceIsUnwrappedOnce() throws {
-        let onceWrapped = try XCTUnwrap(URL(string: "x-hearth-outbound:https://example.com/"))
-        XCTAssertEqual(
-            try admission("x-hearth-outbound:x-hearth-outbound:https://example.com/", .linkActivated),
-            .externalLink(onceWrapped)
-        )
-    }
-
-    func testAWrappedJavascriptURLNeverLoads() throws {
-        for type in everyType {
-            for mainFrame in [true, false] {
-                XCTAssertNotEqual(
-                    try admission("x-hearth-outbound:javascript:void(0)", type, mainFrame: mainFrame),
-                    .admit,
-                    "type \(type.rawValue), mainFrame \(mainFrame)"
-                )
-            }
-        }
     }
 
     // MARK: - The delegate

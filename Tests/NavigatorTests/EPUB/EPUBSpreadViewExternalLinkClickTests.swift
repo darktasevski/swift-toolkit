@@ -17,6 +17,12 @@ import XCTest
 /// links point at `.invalid` hosts, so a click that does slip through reaches no network.
 @MainActor
 final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
+    /// A spread loads nothing until the block on outside loads is ready.
+    override func setUp() async throws {
+        try await super.setUp()
+        try await EPUBOutsideLoadBlock.prepare()
+    }
+
     /// `prepare(_:document:)` adds what markup cannot hold. The `srcdoc` frame has no URL of its
     /// own: it came from the chapter.
     private static let chapter = """

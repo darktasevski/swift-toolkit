@@ -23,8 +23,7 @@ extension EPUBSpreadView {
 
     /// Decides a navigation. The policy is an allowlist:
     ///
-    /// - a link activation is never loaded; it is handed over as internal or external, after its
-    ///   outbound wrapper comes off;
+    /// - a link activation is never loaded; it is handed over as internal or external;
     /// - in the main frame, only the load the spread issued, `issuedMainFrameLoad`, loads. A
     ///   refresh or a reload is the book's, not the reader's, so it would change the reader's
     ///   place behind the navigator's back;
@@ -32,7 +31,7 @@ extension EPUBSpreadView {
     /// - `about:blank` and a `blob:` load in a child frame only. The fixed-layout wrapper empties
     ///   its iframe with the first and shows a bitmap page from the second;
     /// - `about:srcdoc`, a book's `<iframe srcdoc>` document, loads in a child frame only. It
-    ///   inherits the publication's policy, and its markup was rewritten with its parent's;
+    ///   inherits the publication's policy;
     /// - anything else is cancelled.
     static func navigationAdmission(
         for url: URL?,
@@ -45,7 +44,6 @@ extension EPUBSpreadView {
             return .cancel
         }
         if navigationType == .linkActivated {
-            let url = EPUBOutboundLinkWrapper.unwrap(url)
             if let relativeURL = publicationBaseURL.relativize(url) {
                 return .internalLink(relativeURL.string)
             }

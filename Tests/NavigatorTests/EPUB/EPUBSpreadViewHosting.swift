@@ -39,9 +39,15 @@ enum EPUBSpreadViewHosting {
     /// the suites that wait for a load off a window frame theirs: a web view with no size may not load.
     static func makeReflowableSpreadView(
         chapter html: String,
-        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable,
+        blocksOutsideLoads: Bool = true
     ) -> EPUBReflowableSpreadView {
-        let (viewModel, spread) = makeFixture(layout: .reflowable, chapter: html, networkDeadEnd: networkDeadEnd)
+        let (viewModel, spread) = makeFixture(
+            layout: .reflowable,
+            chapter: html,
+            networkDeadEnd: networkDeadEnd,
+            blocksOutsideLoads: blocksOutsideLoads
+        )
         let spreadView = EPUBReflowableSpreadView(viewModel: viewModel, spread: spread, scripts: [], animatedLoad: false)
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         return spreadView
@@ -59,7 +65,8 @@ enum EPUBSpreadViewHosting {
     private static func makeFixture(
         layout: ReadiumShared.Layout,
         chapter html: String,
-        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable,
+        blocksOutsideLoads: Bool = true
     ) -> (EPUBNavigatorViewModel, EPUBSpread) {
         let link = Link(href: chapterHREF, mediaType: .html)
         let publication = Publication(
@@ -69,7 +76,13 @@ enum EPUBSpreadViewHosting {
                 at: RelativeURL(path: chapterHREF)!.anyURL
             )
         )
-        let viewModel = EPUBNavigatorViewModel(publication: publication, readingOrder: [link], config: .init(), networkDeadEnd: networkDeadEnd)
+        let viewModel = EPUBNavigatorViewModel(
+            publication: publication,
+            readingOrder: [link],
+            config: .init(),
+            networkDeadEnd: networkDeadEnd,
+            blocksOutsideLoads: blocksOutsideLoads
+        )
         return (viewModel, .single(EPUBSingleSpread(resource: EPUBSpreadResource(index: 0, link: link))))
     }
 
@@ -280,6 +293,7 @@ final class RecordingSpreadDelegate: @preconcurrency EPUBSpreadViewDelegate {
     var contentInset: UIEdgeInsets = .zero
     private(set) var externalURLs: [URL] = []
     private(set) var internalLinks: [String] = []
+    private(set) var imageURLs: [URL] = []
 
     func spreadView(_ spreadView: EPUBSpreadView, didTapOnExternalURL url: URL) {
         externalURLs.append(url)
@@ -295,7 +309,10 @@ final class RecordingSpreadDelegate: @preconcurrency EPUBSpreadViewDelegate {
 
     func spreadViewDidLoad(_ spreadView: EPUBSpreadView) async {}
     func spreadView(_ spreadView: EPUBSpreadView, didActivateDecoration id: Decoration.Id, inGroup group: DecorationGroup, frame: CGRect?, point: CGPoint?) {}
-    func spreadView(_ spreadView: EPUBSpreadView, didActivateImageAt url: URL, altText: String?, caption: String?, attribution: String?) {}
+    func spreadView(_ spreadView: EPUBSpreadView, didActivateImageAt url: URL, altText: String?, caption: String?, attribution: String?) {
+        imageURLs.append(url)
+    }
+
     func spreadView(_ spreadView: EPUBSpreadView, selectionDidChange text: Locator.Text?, in resource: ReadingOrder.Index?, frame: CGRect, domRange: DOMRange?) {}
     func spreadViewPagesDidChange(_ spreadView: EPUBSpreadView) {}
     func spreadView(_ spreadView: EPUBSpreadView, present viewController: UIViewController) {}

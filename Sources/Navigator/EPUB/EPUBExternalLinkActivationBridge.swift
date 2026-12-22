@@ -14,7 +14,17 @@ import WebKit
 /// Content-Security-Policy stops every other.
 @MainActor
 final class EPUBExternalLinkActivationBridge: NSObject, Loggable {
-    static let contentWorld = WKContentWorld.world(name: "ReadiumExternalLinkActivation")
+    /// From iOS 27 the script also sees into a closed shadow root. Before that, WebKit handles the
+    /// click on a link in one, and connects to its host, before the navigation policy cancels it.
+    static let contentWorld: WKContentWorld = {
+        guard #available(iOS 27.0, macCatalyst 27.0, *) else {
+            return .world(name: "ReadiumExternalLinkActivation")
+        }
+        let configuration = WKContentWorld.Configuration()
+        configuration.allowAccessingClosedShadowRoots = true
+        return WKContentWorld(configuration: configuration)
+    }()
+
     static let messageName = "externalLinkActivated"
 
     private static let source: String? = {

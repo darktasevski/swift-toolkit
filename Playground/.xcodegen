@@ -49,7 +49,7 @@
           "product" : "ReadiumOPDS"
         }
       ],
-      "deploymentTarget" : "18.0",
+      "deploymentTarget" : "18.5",
       "platform" : "iOS",
       "settings" : {
         "SWIFT_APPROACHABLE_CONCURRENCY" : true,

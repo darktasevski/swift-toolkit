@@ -124,6 +124,10 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     /// policy admits no other main-frame navigation but a link activation.
     private var issuedMainFrameLoad: AnyURL?
 
+    /// False when this spread's web view should block outside loads and was built without the
+    /// rules that do. It then loads nothing.
+    private let mayLoadPages: Bool
+
     var isCommandReady: Bool {
         readiness.isCommandReady
     }
@@ -150,6 +154,11 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = viewModel.websiteDataStore
+        let outsideLoadBlock = viewModel.blocksOutsideLoads ? EPUBOutsideLoadBlock.ruleList : nil
+        if let outsideLoadBlock {
+            config.userContentController.add(outsideLoadBlock)
+        }
+        mayLoadPages = outsideLoadBlock != nil || !viewModel.blocksOutsideLoads
         config.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
         config.mediaTypesRequiringUserActionForPlayback = .all
 
@@ -315,7 +324,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         let generation = beginMainFrameLoading()
         issuedMainFrameLoad = url
 
-        guard let navigation = operation() else {
+        guard mayLoadPages, let navigation = operation() else {
             issuedMainFrameLoad = nil
             if readiness.fail(ifCurrent: generation) {
                 locatorCommandBridge.invalidateDocument()
@@ -976,13 +985,18 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     // MARK: - Image Activation
 
     /// Called by the JavaScript layer when the user taps on a zoomable image.
-    private func didActivateImage(_ body: Any) {
+    func didActivateImage(_ body: Any) {
         guard
             let data = body as? [String: Any],
             let srcString = data["src"] as? String,
             let url = URL(string: srcString)
         else {
             EPUBPageWorldLog.report(.malformedImageActivationBody, withholding: body)
+            return
+        }
+        // An outside image is refused, but its box can still be tapped. The host reads the URL it
+        // is handed, so it is handed only one of the publication's own.
+        guard viewModel.publicationBaseURL.relativize(url) != nil else {
             return
         }
 

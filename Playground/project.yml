@@ -17,7 +17,7 @@ targets:
   Playground:
     type: application
     platform: iOS
-    deploymentTarget: "18.0"
+    deploymentTarget: "18.5"
     sources: 
       - path: Sources
     dependencies:

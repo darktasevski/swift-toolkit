@@ -12,6 +12,12 @@ import XCTest
 
 @MainActor
 final class EPUBFixedPageAlignmentTests: XCTestCase {
+    /// A spread loads nothing until the block on outside loads is ready.
+    override func setUp() async throws {
+        try await super.setUp()
+        try await EPUBOutsideLoadBlock.prepare()
+    }
+
     func testEnlargedPageCentersBetweenPortraitInsets() async throws {
         try await assertPagesCentered(
             EPUBSpreadViewHosting.makeFixedSpreadView(chapter: page("width=120, height=300")),

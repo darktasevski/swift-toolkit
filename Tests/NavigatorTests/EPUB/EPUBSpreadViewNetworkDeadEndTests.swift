@@ -16,6 +16,12 @@ import XCTest
 /// connection to fails at once.
 @MainActor
 final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
+    /// A spread loads nothing until the block on outside loads is ready.
+    override func setUp() async throws {
+        try await super.setUp()
+        try await EPUBOutsideLoadBlock.prepare()
+    }
+
     private static let chapter = "<!doctype html><html><body><p>Chapter</p></body></html>"
 
     /// A spread of either layout is built with the navigator's own store, which keeps nothing and
@@ -51,18 +57,18 @@ final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
         XCTAssertTrue(viewModel.websiteDataStore === WKWebsiteDataStore.default())
     }
 
-    /// A connection to an outside name, from markup the served-document rewrite never read, goes
-    /// to the dead end. The dead end is the test's, so the test counts what reaches it.
+    /// A connection to an outside name that the outside-load block did not stop goes to the dead
+    /// end. The dead end is the test's, so the test counts what reaches it.
     func testAConnectionToAnOutsideNameReachesTheDeadEnd() async throws {
         let counter = try await ConnectionCounter.started()
         let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(
             chapter: Self.chapter,
-            networkDeadEnd: EPUBNetworkDeadEnd(endpoint: counter.endpoint)
+            networkDeadEnd: EPUBNetworkDeadEnd(endpoint: counter.endpoint),
+            blocksOutsideLoads: false
         )
         try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
 
-        // A resource hint is not under the Content-Security-Policy, and one added after load
-        // never went through the rewrite.
+        // A resource hint is not under the Content-Security-Policy.
         _ = try await spreadView.webView.callAsyncJavaScript(
             """
             const hint = document.createElement("link");
@@ -148,49 +154,5 @@ private final class Squatter {
 
     func close() {
         Darwin.close(descriptor)
-    }
-}
-
-/// Counts the TCP connections made to a loopback port of its own.
-private final class ConnectionCounter: Sendable {
-    let endpoint: NWEndpoint
-    private let listener: NWListener
-    private let accepted = Mutex(0)
-
-    var count: Int {
-        accepted.withLock { $0 }
-    }
-
-    private init(listener: NWListener, port: NWEndpoint.Port) {
-        self.listener = listener
-        endpoint = .hostPort(host: "127.0.0.1", port: port)
-    }
-
-    deinit {
-        listener.cancel()
-    }
-
-    static func started() async throws -> ConnectionCounter {
-        let listener = try NWListener(using: .tcp, on: .any)
-        let port: NWEndpoint.Port? = await withCheckedContinuation { continuation in
-            let resumed = Mutex(false)
-            listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready, .failed, .cancelled:
-                    guard !resumed.withLock({ resumed in defer { resumed = true }; return resumed }) else { return }
-                    continuation.resume(returning: listener.port)
-                default:
-                    break
-                }
-            }
-            listener.newConnectionHandler = { $0.cancel() }
-            listener.start(queue: .global())
-        }
-        let counter = try ConnectionCounter(listener: listener, port: XCTUnwrap(port, "the counter's listener did not start"))
-        listener.newConnectionHandler = { [weak counter] connection in
-            counter?.accepted.withLock { $0 += 1 }
-            connection.cancel()
-        }
-        return counter
     }
 }
