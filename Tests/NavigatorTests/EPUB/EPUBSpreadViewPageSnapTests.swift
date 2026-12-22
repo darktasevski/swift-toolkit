@@ -14,13 +14,7 @@ import XCTest
 /// transition while the layout is already sized, and a page width of 0 snapped every offset to
 /// `NaN`, which WebKit writes to `scrollLeft` as 0 (#1677).
 @MainActor
-final class EPUBSpreadViewPageSnapTests: XCTestCase {
-    /// A spread loads nothing until the block on outside loads is ready.
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
-    }
-
+final class EPUBSpreadViewPageSnapTests: EPUBSpreadViewTestCase {
     /// Paginated by its own columns, so the test does not depend on how ReadiumCSS lays out a page.
     private static let chapter: String = {
         let text = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", count: 40)

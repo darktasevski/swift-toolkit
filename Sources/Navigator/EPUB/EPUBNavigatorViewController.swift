@@ -25,7 +25,8 @@ import WebKit
 
     // MARK: - Image Zoom
 
-    /// Called when the user tapped on an image that should be zoomed.
+    /// Called when the user tapped on an image that should be zoomed. `url` is always one of the
+    /// publication's own; a tap on any other image is not reported.
     func navigator(_ navigator: EPUBNavigatorViewController, didActivateImageAt url: URL, altText: String?, caption: String?, attribution: String?)
 }
 

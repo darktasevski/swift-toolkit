@@ -13,13 +13,7 @@ import XCTest
 /// What the publication's Content-Security-Policy does to a loaded spread: the book's own script
 /// does not run, and the navigator's still does.
 @MainActor
-final class EPUBSpreadViewContentPolicyTests: XCTestCase {
-    /// A spread loads nothing until the block on outside loads is ready.
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
-    }
-
+final class EPUBSpreadViewContentPolicyTests: EPUBSpreadViewTestCase {
     private static let chapterHREF = "chapter.html"
     private static let facingHREF = "facing.html"
 

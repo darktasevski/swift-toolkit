@@ -13,13 +13,7 @@ import XCTest
 /// into one overflows the foot of an earlier page. Every navigation to an element opens the
 /// closed disclosures around it before it measures, so it lands on the page holding the target.
 @MainActor
-final class EPUBDetailsRevealTests: XCTestCase {
-    /// A spread loads nothing until the block on outside loads is ready.
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
-    }
-
+final class EPUBDetailsRevealTests: EPUBSpreadViewTestCase {
     /// Paginated by its own columns, as `EPUBSpreadViewPageSnapTests` is. The target sits pages
     /// into a closed disclosure, as a heading the converter lists does in a disclosure holding a
     /// chapter, with text around it on both sides.

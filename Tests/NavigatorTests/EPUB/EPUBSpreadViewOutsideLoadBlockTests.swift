@@ -11,67 +11,42 @@ import XCTest
 
 /// No page of a packaged publication reaches a host outside it, however the page came to ask.
 @MainActor
-final class EPUBSpreadViewOutsideLoadBlockTests: XCTestCase {
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
+final class EPUBSpreadViewOutsideLoadBlockTests: EPUBSpreadViewTestCase {
+    // Each chapter asks for a connection the `Content-Security-Policy` does not cover. The host is a
+    // listener on this machine, which the data store's proxy does not cover either.
+
+    func testAResourceHintReachesNoOutsideHost() async throws {
+        try await assertConnectsOnlyWithoutTheBlock { Self.xhtml(head: Self.hint($0)) }
     }
 
-    /// Each chapter asks for a connection the `Content-Security-Policy` does not cover. The host is
-    /// a listener on this machine, which the data store's proxy does not cover either. The run
-    /// without the block is the control: it shows that the chapter does connect.
-    func testNoChapterReachesAnOutsideHostHoweverItAsks() async throws {
-        func hint(_ host: String) -> String {
-            "<link rel='preconnect' href='\(host)'/>"
+    func testAHintAnXSLTransformBuildsReachesNoOutsideHost() async throws {
+        try await assertConnectsOnlyWithoutTheBlock { host in
+            ##"<?xml-stylesheet type="text/xsl" href="#s"?>"## + Self.xhtml(body: """
+            <xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" id="s" xml:id="s" version="1.0">
+            <xsl:template match="/"><html xmlns="http://www.w3.org/1999/xhtml"><head><xsl:element name="link">
+            <xsl:attribute name="rel">preconnect</xsl:attribute><xsl:attribute name="href">\(host)</xsl:attribute>
+            </xsl:element></head><body>Built</body></html></xsl:template></xsl:stylesheet>
+            """)
         }
-        let rows: [(name: String, mediaType: MediaType, chapter: (String) -> String, frame: (type: String, content: (String) -> String)?)] = [
-            ("a resource hint", .xhtml, { Self.xhtml(head: hint($0)) }, nil),
-            ("a hint an XSL transform builds", .xhtml, { host in
-                ##"<?xml-stylesheet type="text/xsl" href="#s"?>"## + Self.xhtml(body: """
-                <xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" id="s" xml:id="s" version="1.0">
-                <xsl:template match="/"><html xmlns="http://www.w3.org/1999/xhtml"><head><xsl:element name="link">
-                <xsl:attribute name="rel">preconnect</xsl:attribute><xsl:attribute name="href">\(host)</xsl:attribute>
-                </xsl:element></head><body>Built</body></html></xsl:template></xsl:stylesheet>
-                """)
-            }, nil),
-            ("a hint Readium CSS uncovers in a comment", .xhtml, { host in
-                Self.xhtml(body: #"<p>Chapter</p><!-- <body - dir=""->"# + hint(host) + " -->")
-            }, nil),
-            ("a hint in a srcdoc frame", .html, { host in
-                "<!doctype html><html><body><iframe srcdoc=\"\(hint(host))\"></iframe></body></html>"
-            }, nil),
-            ("a hint in a frame with a mislabelled type", .html, { _ in
-                "<!doctype html><html><body><iframe src='frame.dat'></iframe></body></html>"
-            }, ("text/html,x", { "<!doctype html><html><head>\(hint($0))</head><body>Frame</body></html>" })),
-        ]
+    }
 
-        for row in rows {
-            for isBlocked in [false, true] {
-                let counter = try await ConnectionCounter.started()
-                guard case let .hostPort(host, port) = counter.endpoint else {
-                    return XCTFail("the counter has no host and port")
-                }
-                let address = "http://\(host):\(port)/"
-                let spreadView = makeSpreadView(
-                    mediaType: row.mediaType,
-                    chapter: row.chapter(address),
-                    frame: row.frame.map { ($0.type, $0.content(address)) },
-                    blocksOutsideLoads: isBlocked
-                )
-                try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
-
-                if isBlocked {
-                    try await ContinuousClock().sleep(for: .seconds(1))
-                    XCTAssertEqual(counter.count, 0, row.name)
-                } else {
-                    do {
-                        try await EPUBSpreadViewHosting.waitUntil { counter.count > 0 }
-                    } catch {
-                        XCTFail("Setup: \(row.name) makes no connection even without the block")
-                    }
-                }
-            }
+    func testAHintReadiumCSSUncoversInACommentReachesNoOutsideHost() async throws {
+        try await assertConnectsOnlyWithoutTheBlock { host in
+            Self.xhtml(body: #"<p>Chapter</p><!-- <body - dir=""->"# + Self.hint(host) + " -->")
         }
+    }
+
+    func testAHintInASrcdocFrameReachesNoOutsideHost() async throws {
+        try await assertConnectsOnlyWithoutTheBlock(mediaType: .html) { host in
+            "<!doctype html><html><body><iframe srcdoc=\"\(Self.hint(host))\"></iframe></body></html>"
+        }
+    }
+
+    func testAHintInAFrameWithAMislabelledTypeReachesNoOutsideHost() async throws {
+        try await assertConnectsOnlyWithoutTheBlock(
+            mediaType: .html,
+            frame: ("text/html,x", { "<!doctype html><html><head>\(Self.hint($0))</head><body>Frame</body></html>" })
+        ) { _ in "<!doctype html><html><body><iframe src='frame.dat'></iframe></body></html>" }
     }
 
     /// The block does not cover the connection WebKit makes for a link's own click, so the click
@@ -83,17 +58,15 @@ final class EPUBSpreadViewOutsideLoadBlockTests: XCTestCase {
         }
         for isReported in [false, true] {
             let counter = try await ConnectionCounter.started()
-            guard case let .hostPort(host, port) = counter.endpoint else {
-                return XCTFail("the counter has no host and port")
-            }
-            let address = "http://\(host):\(port)/"
-            let spreadView = makeSpreadView(
-                mediaType: .html,
-                chapter: "<!doctype html><html><body><a id='link' href='\(address)'>Link</a><div id='host'></div></body></html>"
-            )
+            let address = try Self.address(of: counter)
             let delegate = RecordingSpreadDelegate()
+            let spreadView = try await loadedSpreadView {
+                makeSpreadView(
+                    mediaType: .html,
+                    chapter: "<!doctype html><html><body><a id='link' href='\(address)'>Link</a><div id='host'></div></body></html>"
+                )
+            }
             spreadView.delegate = delegate
-            try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
             if !isReported {
                 spreadView.externalLinkActivationBridge.disableMessageHandler()
             }
@@ -111,30 +84,60 @@ final class EPUBSpreadViewOutsideLoadBlockTests: XCTestCase {
             try await EPUBSpreadViewHosting.waitUntil { delegate.externalURLs == [URL(string: address)!] }
 
             if isReported {
-                try await ContinuousClock().sleep(for: .seconds(1))
-                XCTAssertEqual(counter.count, 0)
+                try await assertNoConnection(to: counter, from: spreadView)
             } else {
-                do {
-                    try await EPUBSpreadViewHosting.waitUntil { counter.count > 0 }
-                } catch {
-                    XCTFail("Setup: the click makes no connection even when WebKit handles it")
-                }
+                try await assertConnection(to: counter, "the click connects when WebKit handles it")
             }
+        }
+    }
+
+    /// A frame sandboxed without `allow-scripts` runs the click script but none of its listeners, so
+    /// a link there would connect when it is activated. Such a frame shows nothing.
+    func testAFrameThatRunsNoListenerShowsNothing() async throws {
+        let link = "<a target='_blank' accesskey='k' href='https://example.invalid/'>Link</a>"
+        let html = (type: "text/html", content: "<!doctype html><html><body>\(link)</body></html>")
+        let svg = (type: "image/svg+xml", content: """
+        <svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="100" height="100">
+        <a xmlns="http://www.w3.org/1999/xhtml" target="_blank" href="https://example.invalid/">Link</a></foreignObject></svg>
+        """)
+        let rows: [(attributes: String, frame: (type: String, content: String), links: Int)] = [
+            ("", html, 1),
+            ("", svg, 1),
+            ("sandbox='allow-same-origin'", html, 0),
+            ("sandbox='allow-same-origin allow-popups'", html, 0),
+            ("sandbox='allow-same-origin'", svg, 0),
+        ]
+        for row in rows {
+            let spreadView = try await loadedSpreadView {
+                makeSpreadView(
+                    mediaType: .html,
+                    chapter: "<!doctype html><html><body><iframe \(row.attributes) src='frame.dat'></iframe></body></html>",
+                    frame: row.frame
+                )
+            }
+            let links = try await spreadView.webView.callAsyncJavaScript(
+                #"return document.querySelector("iframe").contentDocument.querySelectorAll("*|a").length;"#,
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+            ) as? Int
+            XCTAssertEqual(links, row.links, "\(row.frame.type) \(row.attributes)")
         }
     }
 
     /// The page the block lets through is the publication's own: its stylesheet, its image and its
     /// frame all load.
     func testThePublicationsOwnResourcesStillLoad() async throws {
-        let spreadView = makeSpreadView(
-            mediaType: .html,
-            chapter: """
-            <!doctype html><html><head><link rel="stylesheet" href="style.css"></head>
-            <body><p id="styled">Chapter</p><img id="image" src="image.svg"><iframe id="frame" src="frame.dat"></iframe></body></html>
-            """,
-            frame: ("text/html", "<!doctype html><html><body>Frame</body></html>")
-        )
-        try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
+        let spreadView = try await loadedSpreadView {
+            makeSpreadView(
+                mediaType: .html,
+                chapter: """
+                <!doctype html><html><head><link rel="stylesheet" href="style.css"></head>
+                <body><p id="styled">Chapter</p><img id="image" src="image.svg"><iframe id="frame" src="frame.dat"></iframe></body></html>
+                """,
+                frame: ("text/html", "<!doctype html><html><body>Frame</body></html>")
+            )
+        }
 
         let loaded = try await spreadView.webView.callAsyncJavaScript(
             """
@@ -168,6 +171,26 @@ final class EPUBSpreadViewOutsideLoadBlockTests: XCTestCase {
         XCTAssertNil(spreadView.webView.url)
     }
 
+    /// Compiling writes to disk. A store that cannot be written stands in for a full disk.
+    func testAListAnEarlierLaunchStoredIsUsedWithoutCompiling() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let prepared = EPUBOutsideLoadBlock.ruleList
+        defer {
+            EPUBOutsideLoadBlock.ruleList = prepared
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        EPUBOutsideLoadBlock.ruleList = nil
+        try await EPUBOutsideLoadBlock.prepare(in: WKContentRuleListStore(url: directory))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+
+        EPUBOutsideLoadBlock.ruleList = nil
+        try await EPUBOutsideLoadBlock.prepare(in: WKContentRuleListStore(url: directory))
+
+        XCTAssertNotNil(EPUBOutsideLoadBlock.ruleList)
+    }
+
     /// A publication served from its own base URL loads from outside by definition.
     func testAPublicationServedFromItsOwnBaseURLIsNotBlocked() {
         let chapter = Link(href: "chapter.html", mediaType: .html)
@@ -183,7 +206,94 @@ final class EPUBSpreadViewOutsideLoadBlockTests: XCTestCase {
         XCTAssertFalse(viewModel.blocksOutsideLoads)
     }
 
+    // MARK: - Connections
+
+    /// The run without the block is the control: it shows that the chapter does connect.
+    private func assertConnectsOnlyWithoutTheBlock(
+        mediaType: MediaType = .xhtml,
+        frame: (type: String, content: (String) -> String)? = nil,
+        chapter: (String) -> String
+    ) async throws {
+        for isBlocked in [false, true] {
+            let counter = try await ConnectionCounter.started()
+            let address = try Self.address(of: counter)
+            let spreadView = try await loadedSpreadView {
+                makeSpreadView(
+                    mediaType: mediaType,
+                    chapter: chapter(address),
+                    frame: frame.map { ($0.type, $0.content(address)) },
+                    blocksOutsideLoads: isBlocked
+                )
+            }
+            if isBlocked {
+                try await assertNoConnection(to: counter, from: spreadView)
+            } else {
+                try await assertConnection(to: counter, "the chapter connects without the block")
+            }
+        }
+    }
+
+    private func assertConnection(to counter: ConnectionCounter, _ setup: String) async throws {
+        do {
+            try await EPUBSpreadViewHosting.waitUntil { counter.count > 0 }
+        } catch {
+            XCTFail("Setup: \(setup)")
+        }
+    }
+
+    /// Waits for a connection the same page makes once its block is lifted, so on a slow machine an
+    /// earlier one has had the time to arrive as well.
+    private func assertNoConnection(to counter: ConnectionCounter, from spreadView: EPUBSpreadView) async throws {
+        let later = try await ConnectionCounter.started()
+        spreadView.webView.configuration.userContentController.removeAllContentRuleLists()
+        _ = try await spreadView.webView.callAsyncJavaScript(
+            """
+            const hint = document.createElementNS("http://www.w3.org/1999/xhtml", "link");
+            hint.rel = "preconnect";
+            hint.href = address;
+            document.documentElement.append(hint);
+            """,
+            arguments: ["address": Self.address(of: later)],
+            in: nil,
+            contentWorld: .page
+        )
+        try await assertConnection(to: later, "the page connects once the block is lifted")
+        XCTAssertEqual(counter.count, 0)
+    }
+
+    private static func address(of counter: ConnectionCounter) throws -> String {
+        guard case let .hostPort(host, port) = counter.endpoint else {
+            throw XCTestError(.failureWhileWaiting)
+        }
+        return "http://\(host):\(port)/"
+    }
+
+    /// These suites are the proof that the block works, so a web process that stalls, which skips a
+    /// test elsewhere, gets one more try here and then fails.
+    private func loadedSpreadView(
+        _ make: () -> EPUBReflowableSpreadView
+    ) async throws -> EPUBReflowableSpreadView {
+        let first = make()
+        do {
+            try await EPUBSpreadViewHosting.waitForDocumentLoad(in: first)
+            return first
+        } catch is XCTSkip {
+            let second = make()
+            do {
+                try await EPUBSpreadViewHosting.waitForDocumentLoad(in: second)
+            } catch is XCTSkip {
+                XCTFail("The chapter did not load in two tries")
+                throw XCTestError(.timeoutWhileWaiting)
+            }
+            return second
+        }
+    }
+
     // MARK: - Fixtures
+
+    private static func hint(_ host: String) -> String {
+        "<link rel='preconnect' href='\(host)'/>"
+    }
 
     private static func xhtml(head: String = "", body: String = "<p>Chapter</p>") -> String {
         #"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title>\#(head)</head><body>\#(body)</body></html>"#

@@ -11,13 +11,7 @@ import WebKit
 import XCTest
 
 @MainActor
-final class EPUBSpreadViewCommandOutcomeTests: XCTestCase {
-    /// A spread loads nothing until the block on outside loads is ready.
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
-    }
-
+final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
     func testNavigatorForwardsNativeInputBeforeReportsAndExcludesSelection() throws {
         let fixture = makeFixture(layout: .reflowable)
         let locator = Locator(href: RelativeURL(path: "chapter.html")!.anyURL, mediaType: .html)

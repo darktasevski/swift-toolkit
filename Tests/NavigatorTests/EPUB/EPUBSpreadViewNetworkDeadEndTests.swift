@@ -15,13 +15,7 @@ import XCTest
 /// A spread's web view has no route to a public host: its data store's only proxy is an address a
 /// connection to fails at once.
 @MainActor
-final class EPUBSpreadViewNetworkDeadEndTests: XCTestCase {
-    /// A spread loads nothing until the block on outside loads is ready.
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
-    }
-
+final class EPUBSpreadViewNetworkDeadEndTests: EPUBSpreadViewTestCase {
     private static let chapter = "<!doctype html><html><body><p>Chapter</p></body></html>"
 
     /// A spread of either layout is built with the navigator's own store, which keeps nothing and

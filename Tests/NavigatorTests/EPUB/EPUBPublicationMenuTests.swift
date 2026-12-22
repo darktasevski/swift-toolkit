@@ -10,13 +10,7 @@ import UIKit
 import XCTest
 
 @MainActor
-final class EPUBPublicationMenuTests: XCTestCase {
-    /// A spread loads nothing until the block on outside loads is ready.
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
-    }
-
+final class EPUBPublicationMenuTests: EPUBSpreadViewTestCase {
     func testUnlockedProtectedPublicationOffersNoImageMenu() {
         XCTAssertNil(imageMenu(protected: true, hasCopySink: true))
     }

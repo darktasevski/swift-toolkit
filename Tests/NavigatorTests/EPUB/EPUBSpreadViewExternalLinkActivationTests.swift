@@ -12,13 +12,7 @@ import XCTest
 /// message, because the page script cancels the click before WebKit can connect to the host. The
 /// message body carries the link's absolute URL, as the page's `URL` parser serialized it.
 @MainActor
-final class EPUBSpreadViewExternalLinkActivationTests: XCTestCase {
-    /// A spread loads nothing until the block on outside loads is ready.
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
-    }
-
+final class EPUBSpreadViewExternalLinkActivationTests: EPUBSpreadViewTestCase {
     private var logger: CapturingLogger!
     private var priorLogger: LoggerType?
     private var priorMinimumSeverityLevel: SeverityLevel?

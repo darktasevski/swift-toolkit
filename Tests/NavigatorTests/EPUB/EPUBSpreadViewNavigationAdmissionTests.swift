@@ -13,13 +13,7 @@ import XCTest
 /// frame and the documents the navigator itself creates load, a link activation is handed over,
 /// and everything else is cancelled.
 @MainActor
-final class EPUBSpreadViewNavigationAdmissionTests: XCTestCase {
-    /// A spread loads nothing until the block on outside loads is ready.
-    override func setUp() async throws {
-        try await super.setUp()
-        try await EPUBOutsideLoadBlock.prepare()
-    }
-
+final class EPUBSpreadViewNavigationAdmissionTests: EPUBSpreadViewTestCase {
     /// Built the way `WebViewServer.serve(at:handler:)` builds a publication base.
     private let base = AnyURL(string: "readium://publication/")!.absoluteURL!
 

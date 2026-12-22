@@ -34,7 +34,7 @@ final class ConnectionCounter: Sendable {
             listener.stateUpdateHandler = { state in
                 switch state {
                 case .ready, .failed, .cancelled:
-                    guard !resumed.withLock({ resumed in defer { resumed = true }; return resumed }) else { return }
+                    guard !resumed.withLock({ isResumed in defer { isResumed = true }; return isResumed }) else { return }
                     continuation.resume(returning: listener.port)
                 default:
                     break
