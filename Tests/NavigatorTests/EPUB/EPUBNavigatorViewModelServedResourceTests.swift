@@ -172,6 +172,13 @@ import XCTest
             ("UTF-16 with a byte order mark", .xhtml, xhtml("UTF-16", "café Ł"), .utf16, "café Ł"),
             ("UTF-16 without one", .xhtml, xhtml("UTF-16LE", "café Ł"), .utf16LittleEndian, "café Ł"),
             ("Big-endian UTF-16 without one", .xhtml, xhtml(nil, "café Ł"), .utf16BigEndian, "café Ł"),
+            ("UTF-16 declared as ISO 8859-1", .xhtml, xhtml("ISO-8859-1", "café Ł"), .utf16, "café Ł"),
+            ("UTF-8 with a byte order mark, declared as ISO 8859-1", .html, "\u{FEFF}" + html("iso-8859-1", "café Ł"), .utf8, "café Ł"),
+            (
+                "UTF-8 HTML that declares only a script's charset", .html,
+                "<!doctype html><html><head><script charset='utf-8'></script></head><body><p>café Ł</p></body></html>",
+                .utf8, "café Ł"
+            ),
             ("GB2312", .xhtml, xhtml("GB2312", "中文"), encoding(.GB_18030_2000), "中文"),
             ("Big5", .xhtml, xhtml("Big5", "中文"), encoding(.big5), "中文"),
             ("Shift_JIS", .html, html("Shift_JIS", "日本語ソ"), .shiftJIS, "日本語ソ"),
@@ -189,8 +196,9 @@ import XCTest
                 let viewModel = makeViewModel(layout: layout, documents: [
                     ServedDocument(href: "chapter", mediaType: row.mediaType, data: data),
                 ])
-                let text = try await textWebKitReads(at: "chapter", from: viewModel)
-                XCTAssertEqual(text, row.text, "\(row.name), \(layout)")
+                let page = try await pageWebKitReads(at: "chapter", from: viewModel)
+                XCTAssertEqual(page.text, row.text, "\(row.name), \(layout)")
+                XCTAssertEqual(page.hasReadiumCSS, layout == .reflowable, "\(row.name), \(layout)")
             }
         }
     }
@@ -204,9 +212,9 @@ import XCTest
             Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: "Ł</body>", with: "Ł</p></body>").utf8)
         }))
 
-        let text = try await textWebKitReads(at: "chapter", from: viewModel)
+        let page = try await pageWebKitReads(at: "chapter", from: viewModel)
 
-        XCTAssertEqual(text, "café Ł")
+        XCTAssertEqual(page.text, "café Ł")
     }
 
     // MARK: - Repair
@@ -293,19 +301,29 @@ import XCTest
         try XCTUnwrap(viewModel.publicationBaseURL).url.appendingPathComponent(href)
     }
 
-    /// Loads the chapter in a web view and returns the text of its only paragraph.
-    private func textWebKitReads(at href: String, from viewModel: EPUBNavigatorViewModel) async throws -> String? {
+    /// Loads the chapter in a web view and returns the text of its only paragraph, and whether the
+    /// navigator's stylesheets are linked.
+    private func pageWebKitReads(
+        at href: String,
+        from viewModel: EPUBNavigatorViewModel
+    ) async throws -> (text: String?, hasReadiumCSS: Bool?) {
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 600, height: 800), configuration: configuration)
         try webView.load(URLRequest(url: publicationURL(href, in: viewModel)))
         try await EPUBSpreadViewHosting.waitUntil { !webView.isLoading && webView.url != nil }
-        return try await webView.callAsyncJavaScript(
-            #"return document.querySelector("p")?.textContent ?? "no paragraph";"#,
+        let page = try await webView.callAsyncJavaScript(
+            """
+            return {
+                text: document.querySelector("p")?.textContent ?? "no paragraph",
+                hasReadiumCSS: document.querySelector('link[href*="ReadiumCSS-before"]') !== null,
+            };
+            """,
             arguments: [:],
             in: nil,
             contentWorld: .page
-        ) as? String
+        ) as? [String: Any]
+        return (page?["text"] as? String, page?["hasReadiumCSS"] as? Bool)
     }
 
     /// Asks the view model's server for `url` the way WebKit does, and returns its response.

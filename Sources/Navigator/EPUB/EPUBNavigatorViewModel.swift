@@ -287,20 +287,15 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         // resources pass through unchanged. The closure is `@Sendable`, so it runs
         // where the resource is read: formed in this method, it would otherwise
         // take the type's main-actor isolation.
-        let isChapter = resolution.documentKind.requiresCanonicalRepair
-        if isChapter {
-            resource = resource.map { @Sendable in EPUBChapterEncoding.convertingUTF16($0) }
-        }
-        if isChapter, let repair = config.xhtmlRepairTransform {
-            resource = TransformingResource(resource) { @Sendable result in
-                await result.asyncMap { data in await repair(href, data) }
+        if resolution.documentKind.requiresCanonicalRepair {
+            resource = resource.map { @Sendable in EPUBChapterEncoding.prepared($0) }
+            if let repair = config.xhtmlRepairTransform {
+                resource = TransformingResource(resource) { @Sendable result in
+                    await result.asyncMap { data in await repair(href, data) }
+                }
             }
         }
-        resource = injectReadiumCSS(in: resource, at: href)
-        if isChapter {
-            resource = resource.map { @Sendable in EPUBChapterEncoding.markingUTF8($0) }
-        }
-        return (resource, resolution.mediaType)
+        return (injectReadiumCSS(in: resource, at: href), resolution.mediaType)
     }
 
     // MARK: - User preferences
