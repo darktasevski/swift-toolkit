@@ -55,8 +55,8 @@ enum EPUBOutsideLoadBlock {
     }
 
     /// A list an earlier launch stored is used as it is: compiling writes to disk, and a full disk
-    /// would otherwise keep every publication from opening. The lookup throws when the store has
-    /// none, or one that another version of WebKit compiled.
+    /// would otherwise keep every publication from opening. WebKit recompiles a list an older
+    /// version stored as it looks it up, and throws when it can give none.
     private static func storedOrCompiledList(in store: WKContentRuleListStore?) async throws -> WKContentRuleList {
         guard let store else {
             throw Unavailable()

@@ -173,6 +173,45 @@ final class EPUBSpreadViewOutsideLoadBlockTests: EPUBSpreadViewTestCase {
 
     /// Compiling writes to disk. A store that cannot be written stands in for a full disk.
     func testAListAnEarlierLaunchStoredIsUsedWithoutCompiling() async throws {
+        try await withNothingPrepared { directory in
+            try await EPUBOutsideLoadBlock.prepare(in: WKContentRuleListStore(url: directory))
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+
+            EPUBOutsideLoadBlock.ruleList = nil
+            try await EPUBOutsideLoadBlock.prepare(in: WKContentRuleListStore(url: directory))
+
+            XCTAssertNotNil(EPUBOutsideLoadBlock.ruleList)
+        }
+    }
+
+    /// The reader's Retry prepares again after a failure.
+    func testAPreparationThatFailedIsTriedAgain() async throws {
+        try await withNothingPrepared { directory in
+            do {
+                try await EPUBOutsideLoadBlock.prepare(in: nil)
+                XCTFail("Setup: there is no store to prepare from")
+            } catch {
+                XCTAssertNil(EPUBOutsideLoadBlock.ruleList)
+            }
+
+            try await EPUBOutsideLoadBlock.prepare(in: WKContentRuleListStore(url: directory))
+
+            XCTAssertNotNil(EPUBOutsideLoadBlock.ruleList)
+        }
+    }
+
+    /// The second caller has no store of its own, so only the preparation under way can give it a list.
+    func testCallersShareThePreparationUnderWay() async throws {
+        try await withNothingPrepared { directory in
+            let first = Task { try await EPUBOutsideLoadBlock.prepare(in: WKContentRuleListStore(url: directory)) }
+            let second = Task { try await EPUBOutsideLoadBlock.prepare(in: nil) }
+
+            try await first.value
+            try await second.value
+        }
+    }
+
+    private func withNothingPrepared(_ body: (_ emptyStore: URL) async throws -> Void) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let prepared = EPUBOutsideLoadBlock.ruleList
@@ -182,13 +221,7 @@ final class EPUBSpreadViewOutsideLoadBlockTests: EPUBSpreadViewTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
         EPUBOutsideLoadBlock.ruleList = nil
-        try await EPUBOutsideLoadBlock.prepare(in: WKContentRuleListStore(url: directory))
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-
-        EPUBOutsideLoadBlock.ruleList = nil
-        try await EPUBOutsideLoadBlock.prepare(in: WKContentRuleListStore(url: directory))
-
-        XCTAssertNotNil(EPUBOutsideLoadBlock.ruleList)
+        try await body(directory)
     }
 
     /// A publication served from its own base URL loads from outside by definition.

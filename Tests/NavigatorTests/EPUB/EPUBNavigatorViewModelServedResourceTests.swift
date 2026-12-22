@@ -52,7 +52,7 @@ import XCTest
 
         let optionalXHTMLResponse = await viewModel.serve(href: xhtmlHREF)
         let xhtmlResponse = try XCTUnwrap(optionalXHTMLResponse)
-        XCTAssertEqual(xhtmlResponse.1.string, "application/xhtml+xml;charset=UTF-8")
+        XCTAssertEqual(xhtmlResponse.1, .xhtml)
         _ = try await xhtmlResponse.0.read().get()
 
         let optionalHTMLResponse = await viewModel.serve(href: htmlHREF)
@@ -153,42 +153,60 @@ import XCTest
 
     // MARK: - Encoding
 
-    /// A reflowable chapter is read in its own encoding and served as UTF-8, and the response says so,
-    /// whatever the chapter declares. A resource the navigator does not edit keeps its type.
-    func testAChapterInAnyEncodingIsServedAsUTF8() async throws {
-        func xml(_ encoding: String) -> String {
-            #"<?xml version="1.0" encoding="\#(encoding)"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body><p>café Ł</p></body></html>"#
+    /// What the reader sees of a chapter in each encoding, with the navigator's own edits around it.
+    func testWebKitReadsAChapterInItsOwnEncoding() async throws {
+        func xhtml(_ declaration: String?, _ text: String) -> String {
+            (declaration.map { #"<?xml version="1.0" encoding="\#($0)"?>"# } ?? "")
+                + #"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body><p>\#(text)</p></body></html>"#
         }
-        let markup = "<!doctype html><html><head><title>T</title></head><body><p>café</p></body></html>"
-        let rows: [(name: String, mediaType: MediaType, data: Data?, text: String)] = [
-            ("UTF-8 with no declaration", .html, markup.data(using: .utf8), "café"),
-            ("UTF-16 with a byte order mark", .xhtml, xml("UTF-16").data(using: .utf16), "café Ł"),
-            ("UTF-16 without one", .xhtml, xml("UTF-16").data(using: .utf16LittleEndian), "café Ł"),
-            ("ISO 8859-2, declared", .xhtml, xml("ISO-8859-2").data(using: .isoLatin2), "café Ł"),
-            ("Windows-1252 with no declaration", .html, markup.data(using: .windowsCP1252), "café"),
+        func html(_ charset: String?, _ text: String) -> String {
+            "<!doctype html><html><head>\(charset.map { "<meta charset='\($0)'>" } ?? "")<title>T</title></head><body><p>\(text)</p></body></html>"
+        }
+        func encoding(_ value: CFStringEncodings) -> String.Encoding {
+            String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(value.rawValue)))
+        }
+        let rows: [(name: String, mediaType: MediaType, markup: String, encoding: String.Encoding, text: String)] = [
+            ("UTF-8 HTML, undeclared", .html, html(nil, "café Ł"), .utf8, "café Ł"),
+            ("UTF-8 HTML", .html, html("utf-8", "café Ł"), .utf8, "café Ł"),
+            ("UTF-8 XHTML", .xhtml, xhtml("UTF-8", "café Ł"), .utf8, "café Ł"),
+            ("UTF-16 with a byte order mark", .xhtml, xhtml("UTF-16", "café Ł"), .utf16, "café Ł"),
+            ("UTF-16 without one", .xhtml, xhtml("UTF-16LE", "café Ł"), .utf16LittleEndian, "café Ł"),
+            ("Big-endian UTF-16 without one", .xhtml, xhtml(nil, "café Ł"), .utf16BigEndian, "café Ł"),
+            ("GB2312", .xhtml, xhtml("GB2312", "中文"), encoding(.GB_18030_2000), "中文"),
+            ("Big5", .xhtml, xhtml("Big5", "中文"), encoding(.big5), "中文"),
+            ("Shift_JIS", .html, html("Shift_JIS", "日本語ソ"), .shiftJIS, "日本語ソ"),
+            ("ISO-2022-JP", .html, html("ISO-2022-JP", "日本語"), .iso2022JP, "日本語"),
+            ("EUC-KR", .xhtml, xhtml("EUC-KR", "한국어"), encoding(.EUC_KR), "한국어"),
+            ("KOI8-R", .xhtml, xhtml("KOI8-R", "Глава"), encoding(.KOI8_R), "Глава"),
+            ("ISO 8859-2", .html, html("ISO-8859-2", "café Ł"), .isoLatin2, "café Ł"),
+            ("Windows-1252, undeclared", .html, html(nil, "“café”"), .windowsCP1252, "“café”"),
+            ("Windows-1252 declared as ISO 8859-1", .xhtml, xhtml("ISO-8859-1", "“café”"), .windowsCP1252, "“café”"),
+            ("Windows-1252 declared as UTF-8", .html, html("utf-8", "café, more"), .windowsCP1252, "caf\u{FFFD}, more"),
         ]
         for row in rows {
-            let viewModel = try makeViewModel(documents: [
-                ServedDocument(href: "chapter", mediaType: row.mediaType, data: XCTUnwrap(row.data, row.name)),
-            ])
-            let href = try XCTUnwrap(RelativeURL(path: "chapter"))
-            let optionalResponse = await viewModel.serve(href: href)
-            let served = try await XCTUnwrap(optionalResponse).0.read().get()
-            XCTAssertTrue(String(decoding: served, as: UTF8.self).contains("<p>\(row.text)</p>"), row.name)
-
-            let response = try await respond(to: publicationURL("chapter", in: viewModel), from: viewModel)
-            XCTAssertEqual(
-                response.value(forHTTPHeaderField: "Content-Type"),
-                "\(row.mediaType.string);charset=UTF-8",
-                row.name
-            )
+            for layout in [ReadiumShared.Layout.reflowable, .fixed] {
+                let data = try XCTUnwrap(row.markup.data(using: row.encoding), row.name)
+                let viewModel = makeViewModel(layout: layout, documents: [
+                    ServedDocument(href: "chapter", mediaType: row.mediaType, data: data),
+                ])
+                let text = try await textWebKitReads(at: "chapter", from: viewModel)
+                XCTAssertEqual(text, row.text, "\(row.name), \(layout)")
+            }
         }
+    }
 
-        let viewModel = makeViewModel(documents: [
-            ServedDocument(href: "style.css", mediaType: MediaType("text/css;charset=iso-8859-1")!, content: "p { margin: 0 }"),
-        ])
-        let response = try await respond(to: publicationURL("style.css", in: viewModel), from: viewModel)
-        XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Type"), "text/css;charset=ISO-8859-1")
+    /// The host's repair reads UTF-8 only, so it is handed a UTF-16 chapter as UTF-8.
+    func testTheRepairIsHandedAUTF16ChapterAsUTF8() async throws {
+        let markup = #"<?xml version="1.0" encoding="UTF-16"?><html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>café Ł</body></html>"#
+        let viewModel = try makeViewModel(documents: [
+            ServedDocument(href: "chapter", mediaType: .xhtml, data: XCTUnwrap(markup.data(using: .utf16))),
+        ], config: .init(xhtmlRepairTransform: { _, data in
+            Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: "Ł</body>", with: "Ł</p></body>").utf8)
+        }))
+
+        let text = try await textWebKitReads(at: "chapter", from: viewModel)
+
+        XCTAssertEqual(text, "café Ł")
     }
 
     // MARK: - Repair
@@ -273,6 +291,21 @@ import XCTest
 
     private func publicationURL(_ href: String, in viewModel: EPUBNavigatorViewModel) throws -> URL {
         try XCTUnwrap(viewModel.publicationBaseURL).url.appendingPathComponent(href)
+    }
+
+    /// Loads the chapter in a web view and returns the text of its only paragraph.
+    private func textWebKitReads(at href: String, from viewModel: EPUBNavigatorViewModel) async throws -> String? {
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 600, height: 800), configuration: configuration)
+        try webView.load(URLRequest(url: publicationURL(href, in: viewModel)))
+        try await EPUBSpreadViewHosting.waitUntil { !webView.isLoading && webView.url != nil }
+        return try await webView.callAsyncJavaScript(
+            #"return document.querySelector("p")?.textContent ?? "no paragraph";"#,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? String
     }
 
     /// Asks the view model's server for `url` the way WebKit does, and returns its response.

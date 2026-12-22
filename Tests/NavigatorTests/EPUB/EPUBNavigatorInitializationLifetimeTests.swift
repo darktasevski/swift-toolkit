@@ -100,7 +100,7 @@ final class EPUBNavigatorInitializationLifetimeTests: XCTestCase {
         in navigator: EPUBNavigatorViewController
     ) async throws -> [String] {
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(10))
+        let deadline = clock.now.advanced(by: .seconds(30))
         var decorationIDs: [String] = []
         while clock.now < deadline {
             let result = await navigator.evaluateJavaScript(

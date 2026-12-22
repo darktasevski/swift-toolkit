@@ -107,8 +107,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         var normalised: [String: [String]] = [:]
         normalised.reserveCapacity(targets.count)
         for (rawKey, ids) in targets {
-            guard ids.count <= AnchorTrackingLimits.maxAnchorIdsPerResource else { continue }
-            guard ids.allSatisfy({ $0.utf8.count <= AnchorTrackingLimits.maxAnchorIdByteLength }) else { continue }
+            guard ids.count <= AnchorTrackingLimits.maxAnchorIdsPerResource, ids.allSatisfy({ $0.utf8.count <= AnchorTrackingLimits.maxAnchorIdByteLength }) else { continue }
             normalised[Self.pathOnlyKey(from: rawKey)] = ids
         }
         visibleAnchorTargets = normalised
@@ -288,17 +287,20 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         // resources pass through unchanged. The closure is `@Sendable`, so it runs
         // where the resource is read: formed in this method, it would otherwise
         // take the type's main-actor isolation.
-        if resolution.documentKind.requiresCanonicalRepair,
-           let repair = config.xhtmlRepairTransform
-        {
+        let isChapter = resolution.documentKind.requiresCanonicalRepair
+        if isChapter {
+            resource = resource.map { @Sendable in EPUBChapterEncoding.convertingUTF16($0) }
+        }
+        if isChapter, let repair = config.xhtmlRepairTransform {
             resource = TransformingResource(resource) { @Sendable result in
                 await result.asyncMap { data in await repair(href, data) }
             }
         }
-        guard injectsReadiumCSS(at: href) else {
-            return (resource, resolution.mediaType)
+        resource = injectReadiumCSS(in: resource, at: href)
+        if isChapter {
+            resource = resource.map { @Sendable in EPUBChapterEncoding.markingUTF8($0) }
         }
-        return (injectReadiumCSS(in: resource, at: href), EPUBChapterDecoding.mediaTypeInUTF8(resolution.mediaType))
+        return (resource, resolution.mediaType)
     }
 
     // MARK: - User preferences
@@ -412,17 +414,16 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
     private var css: ReadiumCSS
     private var servedFonts: [FileURL: AbsoluteURL] = [:]
 
-    private func injectsReadiumCSS<HREF: URLConvertible>(at href: HREF) -> Bool {
-        publication.linkWithHREF(href)?.mediaType?.isHTML == true
-            && publication.metadata.epubLayout == .reflowable
-    }
-
     func injectReadiumCSS<HREF: URLConvertible>(in resource: Resource, at href: HREF) -> Resource {
-        guard injectsReadiumCSS(at: href) else {
+        guard
+            let link = publication.linkWithHREF(href),
+            link.mediaType?.isHTML == true,
+            publication.metadata.epubLayout == .reflowable
+        else {
             return resource
         }
 
-        return resource.mapAsChapter { [weak self] content in
+        let inject: (String) async -> String = { [weak self] content in
             guard let self = self else {
                 return content
             }
@@ -449,6 +450,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
                 return content
             }
         }
+        return resource.map { await EPUBChapterEncoding.editing($0, inject) }
     }
 
     private func updateCSS(with settings: EPUBSettings, commitNow: Bool) {
