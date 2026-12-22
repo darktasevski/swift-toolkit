@@ -11,7 +11,7 @@ import WebKit
 import XCTest
 
 @MainActor
-final class EPUBFixedPageAlignmentTests: XCTestCase {
+final class EPUBFixedPageAlignmentTests: EPUBSpreadViewTestCase {
     func testEnlargedPageCentersBetweenPortraitInsets() async throws {
         try await assertPagesCentered(
             EPUBSpreadViewHosting.makeFixedSpreadView(chapter: page("width=120, height=300")),

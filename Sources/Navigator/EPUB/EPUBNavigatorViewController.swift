@@ -25,7 +25,8 @@ import WebKit
 
     // MARK: - Image Zoom
 
-    /// Called when the user tapped on an image that should be zoomed.
+    /// Called when the user tapped on an image that should be zoomed. `url` is always one of the
+    /// publication's own; a tap on any other image is not reported.
     func navigator(_ navigator: EPUBNavigatorViewController, didActivateImageAt url: URL, altText: String?, caption: String?, attribution: String?)
 }
 
@@ -560,8 +561,16 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         // the current resource. We can use this to go to the next resource.
         view.accessibilityTraits.insert(.causesPageTurn)
 
-        Task { [weak self, loadPositionsByReadingOrder] in
+        Task { [weak self, viewModel, loadPositionsByReadingOrder] in
             let positions = await loadPositionsByReadingOrder()
+            if viewModel.blocksOutsideLoads {
+                do {
+                    try await EPUBOutsideLoadBlock.prepare()
+                } catch {
+                    // Every spread refuses to load without it.
+                    EPUBPageWorldLog.report(.outsideLoadBlockFailed, withholding: error)
+                }
+            }
             self?.initialize(with: positions)
         }
     }

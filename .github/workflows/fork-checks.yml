@@ -20,14 +20,14 @@ concurrency:
 
 env:
   platform: ${{ 'iOS Simulator' }}
-  device: ${{ 'iPhone 17 Pro' }}
-  # The fork uses Swift 6.2 language features (isolated deinit) that Xcode 16 rejects.
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  device: ${{ 'iPhone 17' }}
+  # The navigator uses WebKit API of the iOS 27 SDK (`WKContentWorld.Configuration`).
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   test:
     name: Build and Test
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     if: ${{ !github.event.pull_request.draft }}
     env:
@@ -51,7 +51,7 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     if: ${{ !github.event.pull_request.draft }}
     env:

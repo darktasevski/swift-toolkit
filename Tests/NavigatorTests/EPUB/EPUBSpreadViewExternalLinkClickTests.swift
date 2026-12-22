@@ -16,7 +16,7 @@ import XCTest
 /// the cancellation is the property, and only a loaded page with the real script shows it. Outbound
 /// links point at `.invalid` hosts, so a click that does slip through reaches no network.
 @MainActor
-final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
+final class EPUBSpreadViewExternalLinkClickTests: EPUBSpreadViewTestCase {
     /// `prepare(_:document:)` adds what markup cannot hold. The `srcdoc` frame has no URL of its
     /// own: it came from the chapter.
     private static let chapter = """
@@ -26,6 +26,8 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
     <p><a id="https" href="https://example.invalid/a?t=1">https</a></p>
     <p><a href="https://example.invalid/nested"><span id="nested">nested</span></a></p>
     <p id="nested-anchor-host"></p>
+    <p id="covered-host"></p>
+    <p id="foreign-host"></p>
     <p><a id="mailto" href="mailto:someone@example.invalid">mailto</a></p>
     <p><a id="internal" href="chapter2.html#n1">internal</a></p>
     <p><a id="fragment" href="#n1">fragment</a></p>
@@ -53,7 +55,9 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
     /// Adds to the loaded chapter what its markup cannot hold, from the page's own world, since
     /// the publication's policy stops a script in the chapter itself: a window capture listener
     /// that stops every click on `#blocked`, a link in an open shadow root, an `a` with no `href`
-    /// nested in an outbound one, and an HTML `a` with only an `xlink:href`.
+    /// nested in an outbound one, an HTML `a` with only an `xlink:href`, and two outbound links that
+    /// hold what looks like a link into the book: an `a` of another namespace, which is no link, and
+    /// an editable one, which WebKit passes over.
     private func prepare(_ webView: WKWebView, document: String) async throws {
         _ = try await webView.callAsyncJavaScript(
             """
@@ -73,6 +77,21 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
             anchor.textContent = "cite";
             outer.append(anchor);
             doc.getElementById("nested-anchor-host").append(outer);
+            for (const [id, namespace] of [["foreign", "urn:other"], ["editable", "http://www.w3.org/1999/xhtml"]]) {
+              const outbound = doc.createElement("a");
+              outbound.href = "https://example.invalid/around-" + id;
+              const inner = doc.createElementNS(namespace, "a");
+              inner.setAttribute("id", id);
+              inner.setAttribute("href", "chapter2.html#n1");
+              if (id === "editable") { inner.contentEditable = "true"; }
+              inner.textContent = id;
+              outbound.append(inner);
+              doc.getElementById("covered-host").append(outbound);
+            }
+            const foreignOnly = doc.createElementNS("urn:other", "a");
+            foreignOnly.setAttribute("id", "foreign-only");
+            foreignOnly.setAttribute("href", "https://example.invalid/foreign-only");
+            doc.getElementById("foreign-host").append(foreignOnly);
             const xlinkOnly = doc.createElement("a");
             xlinkOnly.id = "html-xlink";
             xlinkOnly.textContent = "xlink only";
@@ -135,11 +154,22 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
                 #"doc.getElementById("nested-anchor")"#,
                 "https://example.invalid/outer"
             ),
+            .leaving(
+                "an outbound link around another namespace's a",
+                #"doc.getElementById("foreign")"#,
+                "https://example.invalid/around-foreign"
+            ),
+            .leaving(
+                "an outbound link around an editable link into the book",
+                #"doc.getElementById("editable")"#,
+                "https://example.invalid/around-editable"
+            ),
             .leaving("a mailto link", #"doc.getElementById("mailto")"#, "mailto:someone@example.invalid"),
             .left("a link to another resource", #"doc.getElementById("internal")"#, opensInside: "chapter2.html#n1"),
             .left("a link to a fragment", #"doc.getElementById("fragment")"#, opensInside: "chapter.html#n1"),
             .left("a javascript link", #"doc.getElementById("script")"#),
             .left("an anchor without an href", #"doc.getElementById("no-href")"#),
+            .left("another namespace's a", #"doc.getElementById("foreign-only")"#),
             .left("an HTML anchor with only an xlink:href", #"doc.getElementById("html-xlink")"#),
             .leaving("an SVG link", #"doc.getElementById("svg")"#, "https://example.invalid/svg"),
             .leaving("an SVG 1.1 xlink:href link", #"doc.getElementById("xlink")"#, "https://example.invalid/xlink"),

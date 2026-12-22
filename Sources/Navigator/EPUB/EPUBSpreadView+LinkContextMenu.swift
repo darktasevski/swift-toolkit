@@ -15,7 +15,7 @@ extension EPUBSpreadView {
     /// is left alone by `external-link-activation.js`.
     static func outboundLinkURL(for linkURL: URL?, publicationBaseURL: AbsoluteURL) -> URL? {
         guard
-            let linkURL = linkURL.map(EPUBOutboundLinkWrapper.unwrap),
+            let linkURL,
             linkURL.scheme?.lowercased() != "javascript",
             publicationBaseURL.relativize(linkURL) == nil
         else {

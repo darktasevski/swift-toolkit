@@ -34,7 +34,7 @@ let renderFaithfulNavTestingSettings: [SwiftSetting] = {
 let package = Package(
     name: "Readium",
     defaultLocalization: "en",
-    platforms: [.iOS("18.0")],
+    platforms: [.iOS("18.5")],
     products: [
         .library(name: "ReadiumShared", targets: ["ReadiumShared"]),
         .library(name: "ReadiumStreamer", targets: ["ReadiumStreamer"]),

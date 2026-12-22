@@ -42,6 +42,10 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
     /// it is the navigator's own and has no route to a public host: its only proxy is the dead end.
     let websiteDataStore: WKWebsiteDataStore
 
+    /// Whether every spread's web view blocks loads from outside the publication, and loads nothing
+    /// until it can. False for a publication served from its own base URL, which is one.
+    let blocksOutsideLoads: Bool
+
     /// Format sniffer used to infer the media type of resources served with
     /// the `server`.
     let formatSniffer: FormatSniffer
@@ -103,8 +107,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         var normalised: [String: [String]] = [:]
         normalised.reserveCapacity(targets.count)
         for (rawKey, ids) in targets {
-            guard ids.count <= AnchorTrackingLimits.maxAnchorIdsPerResource else { continue }
-            guard ids.allSatisfy({ $0.utf8.count <= AnchorTrackingLimits.maxAnchorIdByteLength }) else { continue }
+            guard ids.count <= AnchorTrackingLimits.maxAnchorIdsPerResource, ids.allSatisfy({ $0.utf8.count <= AnchorTrackingLimits.maxAnchorIdByteLength }) else { continue }
             normalised[Self.pathOnlyKey(from: rawKey)] = ids
         }
         visibleAnchorTargets = normalised
@@ -134,7 +137,8 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         publication: Publication,
         readingOrder: ReadingOrder,
         config: EPUBNavigatorViewController.Configuration,
-        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable,
+        blocksOutsideLoads: Bool = true
     ) {
         let assetsDirectory = Bundle.module.resourceURL!.fileURL!
             .appendingPath("Assets/Static", isDirectory: true)
@@ -152,7 +156,8 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             server: server,
             assetsBaseURL: assetsBaseURL,
             formatSniffer: formatSniffer,
-            websiteDataStore: publication.baseURL == nil ? networkDeadEnd.dataStore() : .default()
+            websiteDataStore: publication.baseURL == nil ? networkDeadEnd.dataStore() : .default(),
+            blocksOutsideLoads: blocksOutsideLoads && publication.baseURL == nil
         )
 
         if let url = publication.baseURL {
@@ -179,7 +184,8 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         server: WebViewServer,
         assetsBaseURL: any AbsoluteURL,
         formatSniffer: FormatSniffer,
-        websiteDataStore: WKWebsiteDataStore
+        websiteDataStore: WKWebsiteDataStore,
+        blocksOutsideLoads: Bool
     ) {
         var config = config
 
@@ -221,6 +227,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         self.assetsBaseURL = assetsBaseURL
         self.formatSniffer = formatSniffer
         self.websiteDataStore = websiteDataStore
+        self.blocksOutsideLoads = blocksOutsideLoads
 
         preferences = config.preferences
         settings = EPUBSettings(publication: publication, config: config)
@@ -277,25 +284,18 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
         // ADR-0145 (host fork): repair malformed XHTML well-formedness BEFORE CSS
         // injection. The policy's closed document kind requires repair for XHTML
         // and HTML, and forbids it for binary resources. Data-level so non-UTF-8
-        // resources pass through unchanged. This closure and the rewrite's are
-        // `@Sendable`, so they run where the resource is read: a closure formed in
-        // this method would otherwise take the type's main-actor isolation.
-        if resolution.documentKind.requiresCanonicalRepair,
-           let repair = config.xhtmlRepairTransform
-        {
-            resource = TransformingResource(resource) { @Sendable result in
-                await result.asyncMap { data in await repair(href, data) }
+        // resources pass through unchanged. The closure is `@Sendable`, so it runs
+        // where the resource is read: formed in this method, it would otherwise
+        // take the type's main-actor isolation.
+        if resolution.documentKind.requiresCanonicalRepair {
+            resource = resource.map { @Sendable in EPUBChapterEncoding.prepared($0) }
+            if let repair = config.xhtmlRepairTransform {
+                resource = TransformingResource(resource) { @Sendable result in
+                    await result.asyncMap { data in await repair(href, data) }
+                }
             }
         }
-        // After repair and before Readium CSS, so the navigator's own links are never judged.
-        // Every media type WebKit renders as a document is judged, those the repair takes for
-        // binary (SVG and other XML) included.
-        if let syntax = EPUBServedDocumentRewrite.Syntax(mediaType: resolution.mediaType), let publicationBaseURL {
-            let rewrite = EPUBServedDocumentRewrite(publicationBaseURL: publicationBaseURL, syntax: syntax)
-            resource = TransformingResource(resource) { @Sendable in $0.map(rewrite.callAsFunction) }
-        }
-        resource = injectReadiumCSS(in: resource, at: href)
-        return (resource, resolution.mediaType)
+        return (injectReadiumCSS(in: resource, at: href), resolution.mediaType)
     }
 
     // MARK: - User preferences
@@ -418,7 +418,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             return resource
         }
 
-        return resource.mapAsString { [weak self] content in
+        let inject: (String) async -> String = { [weak self] content in
             guard let self = self else {
                 return content
             }
@@ -445,6 +445,7 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
                 return content
             }
         }
+        return resource.map { await EPUBChapterEncoding.editing($0, inject) }
     }
 
     private func updateCSS(with settings: EPUBSettings, commitNow: Bool) {

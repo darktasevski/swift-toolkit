@@ -10,7 +10,7 @@ import UIKit
 import XCTest
 
 @MainActor
-final class EPUBPublicationMenuTests: XCTestCase {
+final class EPUBPublicationMenuTests: EPUBSpreadViewTestCase {
     func testUnlockedProtectedPublicationOffersNoImageMenu() {
         XCTAssertNil(imageMenu(protected: true, hasCopySink: true))
     }

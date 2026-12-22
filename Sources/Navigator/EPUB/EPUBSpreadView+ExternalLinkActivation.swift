@@ -32,6 +32,6 @@ extension EPUBSpreadView {
         else {
             return nil
         }
-        return URL(string: href).map(EPUBOutboundLinkWrapper.unwrap)
+        return URL(string: href)
     }
 }
