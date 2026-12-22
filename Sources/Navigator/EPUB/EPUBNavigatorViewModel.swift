@@ -295,8 +295,10 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
                 await result.asyncMap { data in await repair(href, data) }
             }
         }
-        resource = injectReadiumCSS(in: resource, at: href)
-        return (resource, resolution.mediaType)
+        guard injectsReadiumCSS(at: href) else {
+            return (resource, resolution.mediaType)
+        }
+        return (injectReadiumCSS(in: resource, at: href), EPUBChapterDecoding.mediaTypeInUTF8(resolution.mediaType))
     }
 
     // MARK: - User preferences
@@ -410,16 +412,17 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
     private var css: ReadiumCSS
     private var servedFonts: [FileURL: AbsoluteURL] = [:]
 
+    private func injectsReadiumCSS<HREF: URLConvertible>(at href: HREF) -> Bool {
+        publication.linkWithHREF(href)?.mediaType?.isHTML == true
+            && publication.metadata.epubLayout == .reflowable
+    }
+
     func injectReadiumCSS<HREF: URLConvertible>(in resource: Resource, at href: HREF) -> Resource {
-        guard
-            let link = publication.linkWithHREF(href),
-            link.mediaType?.isHTML == true,
-            publication.metadata.epubLayout == .reflowable
-        else {
+        guard injectsReadiumCSS(at: href) else {
             return resource
         }
 
-        return resource.mapAsString { [weak self] content in
+        return resource.mapAsChapter { [weak self] content in
             guard let self = self else {
                 return content
             }

@@ -52,7 +52,7 @@ import XCTest
 
         let optionalXHTMLResponse = await viewModel.serve(href: xhtmlHREF)
         let xhtmlResponse = try XCTUnwrap(optionalXHTMLResponse)
-        XCTAssertEqual(xhtmlResponse.1, .xhtml)
+        XCTAssertEqual(xhtmlResponse.1.string, "application/xhtml+xml;charset=UTF-8")
         _ = try await xhtmlResponse.0.read().get()
 
         let optionalHTMLResponse = await viewModel.serve(href: htmlHREF)
@@ -151,6 +151,46 @@ import XCTest
         XCTAssertNil(response.value(forHTTPHeaderField: "Content-Security-Policy"))
     }
 
+    // MARK: - Encoding
+
+    /// A reflowable chapter is read in its own encoding and served as UTF-8, and the response says so,
+    /// whatever the chapter declares. A resource the navigator does not edit keeps its type.
+    func testAChapterInAnyEncodingIsServedAsUTF8() async throws {
+        func xml(_ encoding: String) -> String {
+            #"<?xml version="1.0" encoding="\#(encoding)"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body><p>café Ł</p></body></html>"#
+        }
+        let markup = "<!doctype html><html><head><title>T</title></head><body><p>café</p></body></html>"
+        let rows: [(name: String, mediaType: MediaType, data: Data?, text: String)] = [
+            ("UTF-8 with no declaration", .html, markup.data(using: .utf8), "café"),
+            ("UTF-16 with a byte order mark", .xhtml, xml("UTF-16").data(using: .utf16), "café Ł"),
+            ("UTF-16 without one", .xhtml, xml("UTF-16").data(using: .utf16LittleEndian), "café Ł"),
+            ("ISO 8859-2, declared", .xhtml, xml("ISO-8859-2").data(using: .isoLatin2), "café Ł"),
+            ("Windows-1252 with no declaration", .html, markup.data(using: .windowsCP1252), "café"),
+        ]
+        for row in rows {
+            let viewModel = try makeViewModel(documents: [
+                ServedDocument(href: "chapter", mediaType: row.mediaType, data: XCTUnwrap(row.data, row.name)),
+            ])
+            let href = try XCTUnwrap(RelativeURL(path: "chapter"))
+            let optionalResponse = await viewModel.serve(href: href)
+            let served = try await XCTUnwrap(optionalResponse).0.read().get()
+            XCTAssertTrue(String(decoding: served, as: UTF8.self).contains("<p>\(row.text)</p>"), row.name)
+
+            let response = try await respond(to: publicationURL("chapter", in: viewModel), from: viewModel)
+            XCTAssertEqual(
+                response.value(forHTTPHeaderField: "Content-Type"),
+                "\(row.mediaType.string);charset=UTF-8",
+                row.name
+            )
+        }
+
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "style.css", mediaType: MediaType("text/css;charset=iso-8859-1")!, content: "p { margin: 0 }"),
+        ])
+        let response = try await respond(to: publicationURL("style.css", in: viewModel), from: viewModel)
+        XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Type"), "text/css;charset=ISO-8859-1")
+    }
+
     // MARK: - Repair
 
     /// The host's repair runs where the resource is read, never on the main actor, so a long
@@ -198,13 +238,6 @@ import XCTest
             self.mediaType = mediaType
             self.resource = resource
         }
-
-        /// A document whose content is decided after the view model exists.
-        init(href: String, mediaType: MediaType, box: DocumentBox) {
-            self.href = href
-            self.mediaType = mediaType
-            resource = DataResource { .success(Data(box.get().utf8)) }
-        }
     }
 
     private static func xhtml(head: String = "", body: String) -> String {
@@ -227,7 +260,7 @@ import XCTest
         let readingOrder = links.filter { $0.mediaType?.isHTML == true }
         let publication = Publication(
             manifest: Manifest(
-                metadata: Metadata(title: "Served document rewrite", layout: layout),
+                metadata: Metadata(title: "Served resources", layout: layout),
                 readingOrder: readingOrder,
                 resources: links.filter { $0.mediaType?.isHTML != true }
             ),
@@ -240,18 +273,6 @@ import XCTest
 
     private func publicationURL(_ href: String, in viewModel: EPUBNavigatorViewModel) throws -> URL {
         try XCTUnwrap(viewModel.publicationBaseURL).url.appendingPathComponent(href)
-    }
-
-    private func servedData(_ href: String, from viewModel: EPUBNavigatorViewModel) async throws -> Data {
-        let relativeHREF = try XCTUnwrap(RelativeURL(path: href))
-        let optionalResponse = await viewModel.serve(href: relativeHREF)
-        let response = try XCTUnwrap(optionalResponse)
-        return try await response.0.read().get()
-    }
-
-    private func served(_ href: String, from viewModel: EPUBNavigatorViewModel) async throws -> String {
-        let data = try await servedData(href, from: viewModel)
-        return try XCTUnwrap(String(data: data, encoding: .utf8))
     }
 
     /// Asks the view model's server for `url` the way WebKit does, and returns its response.
@@ -271,20 +292,6 @@ import XCTest
         try await EPUBSpreadViewHosting.waitUntil { task.isSettled }
         XCTAssertNil(task.error)
         return try XCTUnwrap(task.response as? HTTPURLResponse)
-    }
-}
-
-/// Holds a document's content for a resource that reads it when served.
-private final class DocumentBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var content = ""
-
-    func set(_ content: String) {
-        lock.withLock { self.content = content }
-    }
-
-    func get() -> String {
-        lock.withLock { content }
     }
 }
 
