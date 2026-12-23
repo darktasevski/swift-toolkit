@@ -151,12 +151,66 @@ final class EnhancedAudioEngineTests: XCTestCase {
         XCTAssertEqual(fixture.engine.currentTime, 10)
         XCTAssertEqual(fixture.states, [.paused, .playing, .paused])
     }
+
+    // MARK: Playback that stops by itself
+
+    func testTheTimePlayedSurvivesTheSystemStoppingTheAudioEngine() async throws {
+        let fixture = try await EngineFixture.playing()
+        await fixture.engine.seek(to: 10)
+        try await fixture.waitUntil { fixture.engine.currentTime > 11.2 }
+
+        fixture.engine.audioEngine.stop()
+
+        XCTAssertGreaterThan(fixture.engine.currentTime, 10.5)
+        // Sooner than a stalled output is given up on.
+        try await fixture.waitUntil(within: .seconds(3)) { fixture.engine.state == .paused }
+        XCTAssertEqual(fixture.states.last, .paused)
+        let stoppedTime = fixture.engine.currentTime
+        XCTAssertGreaterThan(stoppedTime, 10.5)
+
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.engine.state, .playing)
+        try await fixture.assertPlays(from: stoppedTime)
+    }
+
+    func testPlaybackWhoseOutputStopsRenderingEndsPaused() async throws {
+        let fixture = try await EngineFixture.playing()
+        await fixture.engine.seek(to: 10)
+        fixture.engine.outputWait = .seconds(2)
+        try await fixture.waitUntil { fixture.engine.currentTime > 13 }
+        XCTAssertEqual(fixture.engine.state, .playing)
+        try await fixture.stallOutput()
+
+        try await fixture.waitUntil { fixture.engine.state == .paused }
+
+        XCTAssertGreaterThan(fixture.engine.currentTime, 12.9)
+        XCTAssertEqual(fixture.states.last, .paused)
+    }
+
+    func testASkipBackAfterTheEndPlaysFromThere() async throws {
+        let fixture = try await EngineFixture(seconds: 2)
+        fixture.engine.play()
+        try await fixture.waitUntil { fixture.finishes == 1 }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        XCTAssertEqual(fixture.engine.currentTime, 2, accuracy: 0.1)
+
+        await fixture.engine.seek(to: 0.5)
+        XCTAssertEqual(fixture.engine.currentTime, 0.5, accuracy: 0.01)
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.engine.state, .playing)
+        XCTAssertLessThan(fixture.engine.currentTime, 1)
+        XCTAssertEqual(fixture.finishes, 1)
+    }
 }
 
 @MainActor
 private final class EngineFixture: AudioPlaybackEngineDelegate {
     let engine = EnhancedAudioEngine()
     private(set) var states: [AudioEnginePlaybackState] = []
+    private(set) var finishes = 0
     private let stall = OutputStall()
     private let fileURL: URL
 
@@ -169,9 +223,9 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
         return fixture
     }
 
-    init() async throws {
+    init(seconds: Double = 30) async throws {
         fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
-        try Self.writeSilence(seconds: 30, to: fileURL)
+        try Self.writeSilence(seconds: seconds, to: fileURL)
         engine.volume = 0
         engine.delegate = self
 
@@ -203,8 +257,8 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
         try await waitUntil { engine.currentTime > time + 0.2 }
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(30)
+    func waitUntil(within limit: Duration = .seconds(30), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + limit
         while !condition() {
             guard ContinuousClock.now < deadline else {
                 throw SetupError.timedOut
@@ -227,7 +281,9 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
         states.append(state)
     }
 
-    func engineDidFinishPlaying(_ engine: any AudioPlaybackEngine) {}
+    func engineDidFinishPlaying(_ engine: any AudioPlaybackEngine) {
+        finishes += 1
+    }
 }
 
 private enum SetupError: Error {

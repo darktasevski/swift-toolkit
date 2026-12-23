@@ -106,9 +106,9 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     }
 
     public var currentTime: Double {
-        // A node that has rendered nothing returns a time with nothing valid, on which
-        // `playerTime(forNodeTime:)` raises an Objective-C exception.
-        guard let nodeTime = playerNode.lastRenderTime, nodeTime.isSampleTimeValid,
+        // Only while playing: the node's clock runs on past the end of a file, and a node that has
+        // rendered nothing returns a time on which `playerTime(forNodeTime:)` raises an exception.
+        guard isPlaying, let nodeTime = playerNode.lastRenderTime,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime)
         else {
             return lastKnownTime
@@ -227,7 +227,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
                 try audioEngine.start()
             }
 
-            // Before `currentTime`: the first read of a node's render time waits for the output too.
+            // Before the first read of the node's render time, which waits for the output too.
             let deadline = ContinuousClock.now + outputWait
 
             // Capture current position before scheduling (uses lastKnownTime when paused)
@@ -242,7 +242,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
             scheduleFile(audioFile, from: startTime)
             guard startPlayerNode(before: deadline) else {
-                stopStalledOutput()
+                stopLostOutput()
                 return
             }
             isPlaying = true
@@ -299,7 +299,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
                 isPlaying = true
                 delegate?.engine(self, didChangeState: .playing)
             } else {
-                stopStalledOutput()
+                stopLostOutput()
             }
         }
 
@@ -338,7 +338,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     /// Internal so a test can stall its output.
     let audioEngine = AVAudioEngine()
-    /// How long a start waits for the output to render. Internal so a test can shorten it.
+    /// How long playback waits for the output to render. Internal so a test can shorten it.
     var outputWait: Duration = .seconds(5)
     private let playerNode = AVAudioPlayerNode()
     private let timePitchNode = AVAudioUnitTimePitch()
@@ -354,6 +354,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     private var scheduleGeneration: Int = 0
     private var seekOffset: Double = 0
     private var lastKnownTime: Double = 0
+    /// When the time last moved. A suspending clock, so a Mac that sleeps while playing plays on.
+    private var lastRendered = SuspendingClock.now
     private var baseVolume: Float = 1.0
     private var currentRate: Float = 1.0
 
@@ -571,8 +573,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     }
 
     /// Stops the audio engine, so that the next `play()` starts the hardware again.
-    private func stopStalledOutput() {
-        log(.error, "The audio output rendered nothing, playback is paused")
+    private func stopLostOutput() {
+        log(.error, "The audio output was lost, playback is paused")
         audioEngine.stop()
         isPlaying = false
         stopTimeUpdates()
@@ -620,6 +622,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         guard isPlaying else { return }
 
         isPlaying = false
+        lastKnownTime = duration ?? lastKnownTime
         stopTimeUpdates()
         stopLevelMetering()
         delegate?.engineDidFinishPlaying(self)
@@ -781,16 +784,33 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     private func startTimeUpdates() {
         stopTimeUpdates()
+        lastRendered = SuspendingClock.now
         timeUpdateTimer = Timer.scheduledTimer(
             withTimeInterval: timeUpdateInterval,
             repeats: true
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
-                guard self.isPlaying else { return }
-                self.delegate?.engine(self, didUpdateTime: self.currentTime)
+                self.updateTime()
             }
         }
+    }
+
+    /// Keeps the time played, which the node forgets when the system stops the audio engine, as on a
+    /// route change. An output that stopped, or that renders nothing for `outputWait`, ends paused.
+    private func updateTime() {
+        guard isPlaying else { return }
+
+        let time = currentTime
+        if time != lastKnownTime {
+            lastKnownTime = time
+            lastRendered = SuspendingClock.now
+        }
+        guard audioEngine.isRunning, SuspendingClock.now - lastRendered < outputWait else {
+            stopLostOutput()
+            return
+        }
+        delegate?.engine(self, didUpdateTime: time)
     }
 
     private func stopTimeUpdates() {
