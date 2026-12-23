@@ -438,8 +438,8 @@ The script tests have no layout, so the three calls are tested in a hosted web v
 
 | Path | Change | Upstream-PR-ready? |
 | --- | --- | --- |
-| `Sources/Shared/Toolkit/ZIP/Minizip/MinizipContainer.swift` | `readFromCurrentOffset(length:consumer:)` tests the code's sign before converting it. | Yes. |
-| `Tests/SharedTests/Toolkit/ZIP/MinizipContainerTests.swift`, `Fixtures/Archive/damaged-deflate.zip` | 1 test: an entry damaged at its first byte, and one damaged after more than one read's worth of good data, each fail with a decoding error; a healthy entry of the same archive still reads. | Yes. |
+| `Sources/Shared/Toolkit/ZIP/Minizip/MinizipContainer.swift` | `readFromCurrentOffset(length:consumer:)` tests the code's sign before converting it. On a failure it closes the entry, so the next read opens it again: Minizip's position in it is unknown by then. | No need: this is the failure branch of upstream's #922, in 4.0.0-alpha.3. A 4.0 merge takes upstream's file. |
+| `Tests/SharedTests/Toolkit/ZIP/MinizipContainerTests.swift`, `Fixtures/Archive/damaged-deflate.zip` | 2 tests. An entry damaged at its first byte, and one damaged after more than one read's worth of good data, each fail with a decoding error; a healthy entry of the same archive still reads. After a failed read, the good bytes further on in the entry still read from the same resource, which upstream does not test. | Only the second. |
 
 ## Fixed pages sit inside unequal safe area insets
 

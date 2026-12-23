@@ -176,6 +176,19 @@ class MinizipContainerTests: XCTestCase {
         XCTAssertEqual(String(data: data, encoding: .utf8), "Healthy entry.\n")
     }
 
+    /// The good bytes past those the failed read delivered are still readable from the same resource.
+    func testReadAfterAFailedReadStartsTheEntryAgain() async throws {
+        let container = try await container(for: "damaged-deflate.zip")
+        let entry = try XCTUnwrap(try container[XCTUnwrap(AnyURL(path: "damaged-late.txt"))])
+        guard case .failure = await entry.read() else {
+            return XCTFail("Setup: the entry is damaged")
+        }
+
+        let data = try await entry.read(range: 35000 ..< 35010).get()
+
+        XCTAssertEqual(String(data: data, encoding: .utf8), "0123456789")
+    }
+
     private func AssertEntry(
         path: String,
         in container: Container,
