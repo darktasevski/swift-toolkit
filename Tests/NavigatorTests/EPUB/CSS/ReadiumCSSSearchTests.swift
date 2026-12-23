@@ -15,8 +15,8 @@ final class ReadiumCSSSearchTests: XCTestCase {
         baseURL: HTTPURL(string: "https://readium/assets/")!
     )
 
-    /// A search that tries each tag in turn takes seconds of processor time on each of these pages;
-    /// one pass takes milliseconds.
+    /// A search that starts over from each tag, or from each space inside one, takes seconds of
+    /// processor time on these pages; one pass takes milliseconds.
     func testTheSearchTimeStaysInProportionToThePage() throws {
         func page(body: String) -> String {
             "<html><head></head>\(body)</html>"

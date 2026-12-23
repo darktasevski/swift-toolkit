@@ -203,15 +203,21 @@ import XCTest
         }
     }
 
-    /// WebKit reads a declaration anywhere in the head, and none in a comment.
+    /// Which declaration counts for WebKit after a long style. Every chapter here is valid UTF-8 byte for
+    /// byte, so only its declaration can tell what it is.
     func testWebKitReadsAChapterWithALongStyleBeforeItsDeclaration() async throws {
-        func html(_ declaration: String, _ text: String) -> String {
-            let style = String(repeating: "p { margin: 0 } ", count: 100)
-            return "<!doctype html><html><head><style>\(style)</style>\(declaration)</head><body><p>\(text)</p></body></html>"
+        func html(_ head: String, _ text: String, style: String = "", body: String = "") -> String {
+            let rules = String(repeating: "p { margin: 0 } ", count: 100)
+            return "<!doctype html><html><head><style>\(rules)\(style)</style>\(head)</head><body><p>\(text)</p>\(body)</body></html>"
         }
+        let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        let latin1 = "<meta charset='iso-8859-1'>"
         let rows: [(name: String, markup: String, encoding: String.Encoding, text: String)] = [
             ("ISO-2022-JP", html("<meta charset='ISO-2022-JP'>", "日本語"), .iso2022JP, "日本語"),
-            ("UTF-8, undeclared", html("<!-- <meta charset='iso-8859-1'> -->", "café Ł"), .utf8, "café Ł"),
+            ("GB2312", html("<link rel='a'><meta http-equiv='Content-Type' content='text/html; charset=gb2312'>", "目录"), gb18030, "目录"),
+            ("UTF-8, another encoding in a comment", html("<!-- \(latin1) -->", "café Ł"), .utf8, "café Ł"),
+            ("UTF-8, another encoding in the style", html("", "café Ł", style: "/* \(latin1) */"), .utf8, "café Ł"),
+            ("UTF-8, another encoding in the body", html("", "café Ł", body: latin1), .utf8, "café Ł"),
         ]
         for row in rows {
             let viewModel = try makeViewModel(documents: [
@@ -223,24 +229,44 @@ import XCTest
         }
     }
 
+    /// Markup that never closes, repeated, would take seconds of processor time to read again from
+    /// each start.
+    func testTheTimeToFindADeclarationStaysInProportionToTheChapter() {
+        for markup in ["<!-- ", "<style>", "<meta "] {
+            let data = Data(String(repeating: markup, count: 40000).utf8)
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            _ = EPUBChapterEncoding.prepared(data)
+            let milliseconds = (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000
+            XCTAssertLessThan(milliseconds, 500, markup)
+        }
+    }
+
     /// Half of a surrogate pair costs that character, not the page's styles.
     func testAUTF16ChapterWithAnUnpairedSurrogateKeepsItsTextAndStyles() async throws {
-        let markup = "<!doctype html><html><head></head><body><p>café #Ł</p></body></html>"
-        let units = markup.utf16.map { $0 == 0x23 ? 0xD83D : $0 }
-        let littleEndian = Data(units.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
-        let bigEndian = Data(units.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
-        for (name, data) in [
-            ("little-endian, marked", Data([0xFF, 0xFE]) + littleEndian),
-            ("big-endian, marked", Data([0xFE, 0xFF]) + bigEndian),
-            ("little-endian", littleEndian),
-            ("big-endian", bigEndian),
-        ] {
-            let viewModel = makeViewModel(documents: [
-                ServedDocument(href: "chapter", mediaType: .html, data: data),
+        let html = "<!doctype html><html><head></head><body><p>café #Ł</p></body></html>"
+        let xhtml = #"<?xml version="1.0" encoding="UTF-16"?><html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>café #Ł</p></body></html>"#
+        func data(_ markup: String, bigEndian: Bool) -> Data {
+            Data(markup.utf16.flatMap { unit in
+                let unit = unit == 0x23 ? 0xD83D : unit
+                let bytes = [UInt8(unit >> 8), UInt8(unit & 0xFF)]
+                return bigEndian ? bytes : bytes.reversed()
+            })
+        }
+        let rows: [(name: String, mediaType: MediaType, layout: ReadiumShared.Layout, data: Data)] = [
+            ("little-endian, marked", .html, .reflowable, Data([0xFF, 0xFE]) + data(html, bigEndian: false)),
+            ("big-endian, marked", .html, .reflowable, Data([0xFE, 0xFF]) + data(html, bigEndian: true)),
+            ("little-endian", .html, .reflowable, data(html, bigEndian: false)),
+            ("big-endian", .html, .reflowable, data(html, bigEndian: true)),
+            // An XML parser takes no second byte order mark, and no CSS step rewrites a fixed page.
+            ("marked fixed-layout XHTML", .xhtml, .fixed, Data([0xFF, 0xFE]) + data(xhtml, bigEndian: false)),
+        ]
+        for row in rows {
+            let viewModel = makeViewModel(layout: row.layout, documents: [
+                ServedDocument(href: "chapter", mediaType: row.mediaType, data: row.data),
             ])
             let page = try await pageWebKitReads(at: "chapter", from: viewModel)
-            XCTAssertEqual(page.text, "café \u{FFFD}Ł", name)
-            XCTAssertEqual(page.hasReadiumCSS, true, name)
+            XCTAssertEqual(page.text, "café \u{FFFD}Ł", row.name)
+            XCTAssertEqual(page.hasReadiumCSS, row.layout == .reflowable, row.name)
         }
     }
 
@@ -258,8 +284,8 @@ import XCTest
         XCTAssertEqual(page.text, "café Ł")
     }
 
-    /// A chapter that is not UTF-8 reaches the CSS step as the book wrote it, since the host's repair
-    /// reads UTF-8, and that step runs on the main actor.
+    /// The CSS step runs on the main actor, and no repair, which reads UTF-8, comes before it for a
+    /// chapter in Latin-1.
     func testALegacyChapterWithTagsThatNeverCloseIsServedWithoutHoldingTheMainActor() async throws {
         let markup = "<html>é" + String(repeating: "<html <head <body ", count: 2000)
         let data = try XCTUnwrap(markup.data(using: .isoLatin1))

@@ -5,6 +5,7 @@
 //
 
 import Foundation
+import ReadiumInternal
 import ReadiumShared
 
 /// Keeps a chapter readable in whatever encoding it is written.
@@ -34,12 +35,11 @@ enum EPUBChapterEncoding {
         guard
             !data.starts(with: byteOrderMark),
             String(data: data, encoding: .utf8) != nil,
-            !mayBeISO2022JP(data)
+            !declaresEncoding(data)
         else {
             return data
         }
-        let start = String(decoding: data.prefix(1024), as: UTF8.self)
-        return start.contains(#/(?i)<\?xml[^>]*encoding\s*=|<meta[^>]*charset\s*=/#) ? data : byteOrderMark + data
+        return byteOrderMark + data
     }
 
     /// UTF-16 `data`, which opens with a byte order mark or a `<`, with U+FFFD for each unpaired
@@ -54,13 +54,50 @@ enum EPUBChapterEncoding {
         return String(decoding: units.first == 0xFEFF ? units.dropFirst() : units[...], as: UTF16.self)
     }
 
-    /// Whether `data`, valid as UTF-8, can be ISO-2022-JP, the one encoding WebKit reads that writes
-    /// other scripts in ASCII bytes: an escape and a `$` or `(` start each run. Its declaration can
-    /// stand anywhere in the head, so the bytes tell and not a search for it.
-    private static func mayBeISO2022JP(_ data: Data) -> Bool {
-        data.allSatisfy { $0 < 0x80 }
-            && [0x24, 0x28].contains { data.range(of: Data([0x1B, $0])) != nil }
+    /// Whether WebKit finds an encoding named in `data`: in an XML declaration, or in a `<meta>`. It
+    /// looks for the `<meta>` until the head ends, and at least in the first 1,024 bytes, past comments
+    /// and the text of a script, a style or a title.
+    private static func declaresEncoding(_ data: Data) -> Bool {
+        guard let page = String(data: data, encoding: .isoLatin1) else {
+            return false
+        }
+        let source = page as NSString
+        let range = NSRange(location: 0, length: source.length)
+        guard xmlEncodingRegex.firstMatch(in: page, range: range) == nil else {
+            return true
+        }
+        var (isDeclared, isInHead) = (false, true)
+        markupRegex.enumerateMatches(in: page, range: range) { match, _, stop in
+            guard let match else {
+                return
+            }
+            let name = match.range(withName: "name")
+            if name.location != NSNotFound {
+                let tag = source.substring(with: name).lowercased()
+                isDeclared = tag == "meta" && charsetRegex.firstMatch(in: page, range: match.range) != nil
+                isInHead = isInHead && headTags.contains(tag)
+            }
+            stop.pointee = ObjCBool(isDeclared || (!isInHead && match.range.upperBound >= 1024))
+        }
+        return isDeclared
     }
+
+    private static let xmlEncodingRegex = NSRegularExpression(#"\A<\?xml[^>]*encoding\s*="#, options: .caseInsensitive)
+
+    private static let charsetRegex = NSRegularExpression(#"charset\s*="#, options: .caseInsensitive)
+
+    /// A comment, an element whose text is not markup, or a tag. One that never closes runs to the end of
+    /// the page, so that the search takes one pass.
+    private static let markupRegex = NSRegularExpression(
+        #"<!--(?:-?>|.*?(?:--!?>|\z))|<(script|style|title)\b.*?(?:</\1\b|\z)|<(?<name>/?[a-z][^\s/>]*)[^>]*"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+
+    /// The tags that do not end the head for WebKit's search.
+    private static let headTags: Set<String> = [
+        "html", "head", "meta", "link", "base", "object", "noscript",
+        "/meta", "/link", "/base", "/object", "/noscript", "/script", "/style", "/title",
+    ]
 
     /// `data`, edited by `transform`, which does not see a byte order mark. A chapter that is not UTF-8
     /// is read one byte to a character and written back the same way.

@@ -72,11 +72,11 @@ struct HTMLElement: Hashable {
 
     /// Locates the `location` of this element in the given `html` document.
     func locate(_ location: Location, in html: String) -> String.Index? {
-        let nsRange = NSRange(html.startIndex..., in: html)
         switch location {
         case .start:
             return startTagRange(in: html)?.upperBound
         case .end:
+            let nsRange = NSRange(html.startIndex..., in: html)
             return endRegex.firstMatch(in: html, range: nsRange)?
                 .range(in: html)?.lowerBound
         case .attributes:
