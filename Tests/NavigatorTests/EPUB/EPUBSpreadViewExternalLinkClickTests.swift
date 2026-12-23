@@ -52,22 +52,34 @@ final class EPUBSpreadViewExternalLinkClickTests: EPUBSpreadViewTestCase {
     </body></html>
     """
 
+    /// A window capture listener in the page's own world that stops every click on `#blocked`, so
+    /// only a script whose listener came first sees one. It registers once the chapter is parsed,
+    /// before WebKit injects document-end scripts. Document start would not do: WebKit runs the user
+    /// scripts of different content worlds in no set order.
+    private static let clickBlocker = WKUserScript(
+        source: """
+        document.addEventListener("readystatechange", function () {
+          window.addEventListener("click", function (event) {
+            if (event.target.id === "blocked") {
+              event.stopImmediatePropagation();
+              event.preventDefault();
+            }
+          }, true);
+        }, { once: true });
+        """,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+    )
+
     /// Adds to the loaded chapter what its markup cannot hold, from the page's own world, since
-    /// the publication's policy stops a script in the chapter itself: a window capture listener
-    /// that stops every click on `#blocked`, a link in an open shadow root, an `a` with no `href`
-    /// nested in an outbound one, an HTML `a` with only an `xlink:href`, and two outbound links that
-    /// hold what looks like a link into the book: an `a` of another namespace, which is no link, and
-    /// an editable one, which WebKit passes over.
+    /// the publication's policy stops a script in the chapter itself: a link in an open shadow
+    /// root, an `a` with no `href` nested in an outbound one, an HTML `a` with only an
+    /// `xlink:href`, and two outbound links that hold what looks like a link into the book: an `a`
+    /// of another namespace, which is no link, and an editable one, which WebKit passes over.
     private func prepare(_ webView: WKWebView, document: String) async throws {
         _ = try await webView.callAsyncJavaScript(
             """
             const doc = \(document);
-            doc.defaultView.addEventListener("click", function (event) {
-              if (event.target.id === "blocked") {
-                event.stopImmediatePropagation();
-                event.preventDefault();
-              }
-            }, true);
             doc.getElementById("shadow-host").attachShadow({ mode: "open" }).innerHTML =
               '<a id="inner" href="https://example.invalid/shadow">shadow</a>';
             const outer = doc.createElement("a");
@@ -136,7 +148,7 @@ final class EPUBSpreadViewExternalLinkClickTests: EPUBSpreadViewTestCase {
     ]
 
     func testAReflowableClickOnALinkLeavingThePublicationIsCancelledAndHandedOver() async throws {
-        let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(chapter: Self.chapter)
+        let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(chapter: Self.chapter, scripts: [Self.clickBlocker])
         let delegate = RecordingSpreadDelegate()
         spreadView.delegate = delegate
         try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
