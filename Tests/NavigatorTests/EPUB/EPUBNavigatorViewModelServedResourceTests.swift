@@ -212,13 +212,24 @@ import XCTest
         }
         let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
         let latin1 = "<meta charset='iso-8859-1'>"
+        let gb2312 = "<meta http-equiv='Content-Type' content='text/html; charset=gb2312'>"
+        let long = String(repeating: "text ", count: 220)
+        // Another encoding named where WebKit does not take it from, and the UTF-8 text it then leaves alone.
+        let undeclared: [(name: String, markup: String)] = [
+            ("in a comment", html("<!-- \(latin1) -->", "café Ł")),
+            ("in the style", html("", "café Ł", style: "/* \(latin1) */")),
+            ("in the body", html("", "café Ł", body: latin1)),
+            ("after the text of the body", "<html><head></head><body><p>café Ł</p>\(long)\(latin1)</body></html>"),
+            ("in a meta with no http-equiv", html("<meta name='Content-Type' content='text/html; charset=utf-8'>", "café Ł")),
+            ("in another attribute", html("<meta name='a' data-charset='iso-8859-1'>", "café Ł")),
+            ("by an unknown name", html("<meta charset='x-unknown'>", "café Ł")),
+            ("by a name and a slash", html("<meta charset=iso-8859-1/>", "café Ł")),
+        ]
         let rows: [(name: String, markup: String, encoding: String.Encoding, text: String)] = [
             ("ISO-2022-JP", html("<meta charset='ISO-2022-JP'>", "日本語"), .iso2022JP, "日本語"),
-            ("GB2312", html("<link rel='a'><meta http-equiv='Content-Type' content='text/html; charset=gb2312'>", "目录"), gb18030, "目录"),
-            ("UTF-8, another encoding in a comment", html("<!-- \(latin1) -->", "café Ł"), .utf8, "café Ł"),
-            ("UTF-8, another encoding in the style", html("", "café Ł", style: "/* \(latin1) */"), .utf8, "café Ł"),
-            ("UTF-8, another encoding in the body", html("", "café Ł", body: latin1), .utf8, "café Ł"),
-        ]
+            ("GB2312", html("<link rel='a'>\(gb2312)", "目录"), gb18030, "目录"),
+            ("GB2312 after a tag in an attribute", html("<meta name='a' content='<b>x</b>'>\(gb2312)", "目录"), gb18030, "目录"),
+        ] + undeclared.map { ("UTF-8, another encoding \($0.name)", $0.markup, .utf8, "café Ł") }
         for row in rows {
             let viewModel = try makeViewModel(documents: [
                 ServedDocument(href: "chapter", mediaType: .html, data: XCTUnwrap(row.markup.data(using: row.encoding))),
