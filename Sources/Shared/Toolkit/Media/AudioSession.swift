@@ -123,6 +123,9 @@ public final class AudioSession: AudioSessionManaging, Loggable {
     /// Indicates whether the `user` is playing.
     private var isPlaying: Bool = false
 
+    /// Internal so a test can stand in for the background.
+    var isApplicationActive: () -> Bool = { UIApplication.shared.applicationState == .active }
+
     public nonisolated func user(_ user: AudioSessionUser, didChangePlaying isPlaying: Bool) {
         Task {
             await self.user(user, didChangePlaying: isPlaying)
@@ -131,7 +134,9 @@ public final class AudioSession: AudioSessionManaging, Loggable {
 
     private func user(_ user: AudioSessionUser, didChangePlaying isPlaying: Bool) async {
         let id = ObjectIdentifier(user)
-        guard self.user?.id == id, self.isPlaying != isPlaying else {
+        // An unchanged value counts too: a start that fails reports not playing to a session that never
+        // heard it play, but that it turned on.
+        guard self.user?.id == id else {
             return
         }
 
@@ -139,7 +144,7 @@ public final class AudioSession: AudioSessionManaging, Loggable {
 
         if isPlaying {
             startSession(with: user.audioConfiguration)
-        } else if UIApplication.shared.applicationState != .active {
+        } else if !isApplicationActive() {
             endSession()
         }
     }

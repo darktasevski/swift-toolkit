@@ -186,6 +186,34 @@ struct AudioSessionTests {
         #expect(session.isSessionStarted)
         #expect(session.activations == 2)
     }
+
+    /// The session turns on before its user plays, so a start that fails reports paused to a session
+    /// that never heard it play. Kept on, it would hold other apps' audio interrupted.
+    @Test func aStartThatFailsInTheBackgroundEndsTheSession() async throws {
+        let session = AudioSession()
+        session.isApplicationActive = { false }
+        let user = SessionUser()
+        defer { session.end(for: user) }
+        session.start(with: user, isPlaying: false)
+        try #require(session.isSessionStarted)
+
+        session.user(user, didChangePlaying: false)
+
+        try await waitUntil { !session.isSessionStarted }
+    }
+
+    @Test func aStartThatFailsWhileActiveKeepsTheSession() async throws {
+        let session = AudioSession()
+        session.isApplicationActive = { true }
+        let user = SessionUser()
+        defer { session.end(for: user) }
+        session.start(with: user, isPlaying: false)
+
+        session.user(user, didChangePlaying: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        #expect(session.isSessionStarted)
+    }
 }
 
 // MARK: - Helpers
