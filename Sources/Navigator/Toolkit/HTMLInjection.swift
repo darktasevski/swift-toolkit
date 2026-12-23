@@ -64,23 +64,23 @@ struct HTMLElement: Hashable {
 
     init(tag: String) {
         self.tag = tag
-        startRegex = NSRegularExpression("<\(tag)[^>]*>", options: [.caseInsensitive, .dotMatchesLineSeparators])
+        // The closing `>` is optional so that the first tag always ends the search. When that tag has
+        // none after it no later tag has either, and trying each one takes quadratic time.
+        startRegex = NSRegularExpression("<\(tag)[^>]*>?", options: [.caseInsensitive, .dotMatchesLineSeparators])
         endRegex = NSRegularExpression("</\(tag)\\s*>", options: [.caseInsensitive, .dotMatchesLineSeparators])
     }
 
     /// Locates the `location` of this element in the given `html` document.
     func locate(_ location: Location, in html: String) -> String.Index? {
-        let nsRange = NSRange(html.startIndex..., in: html)
         switch location {
         case .start:
-            return startRegex.firstMatch(in: html, range: nsRange)?
-                .range(in: html)?.upperBound
+            return startTagRange(in: html)?.upperBound
         case .end:
+            let nsRange = NSRange(html.startIndex..., in: html)
             return endRegex.firstMatch(in: html, range: nsRange)?
                 .range(in: html)?.lowerBound
         case .attributes:
-            return startRegex.firstMatch(in: html, range: nsRange)
-                .flatMap { $0.range(in: html) }
+            return startTagRange(in: html)
                 .map { html.index($0.lowerBound, offsetBy: tag.count + 1) }
         }
     }
@@ -128,14 +128,22 @@ extension HTMLElement {
         for name in names {
             let escaped = NSRegularExpression.escapedPattern(for: name)
             let regex = regex(for: "\\s\(escaped)\\s*=")
-            if regex.firstMatch(in: tag, range: nsRange) != nil { return true }
+            if regex.firstMatch(in: tag, range: nsRange) != nil {
+                return true
+            }
         }
         return false
     }
 
     private func startTagRange(in html: String) -> Range<String.Index>? {
         let nsRange = NSRange(html.startIndex..., in: html)
-        return startRegex.firstMatch(in: html, range: nsRange)?.range(in: html)
+        guard
+            let range = startRegex.firstMatch(in: html, range: nsRange)?.range(in: html),
+            html[range].unicodeScalars.last == ">"
+        else {
+            return nil
+        }
+        return range
     }
 }
 

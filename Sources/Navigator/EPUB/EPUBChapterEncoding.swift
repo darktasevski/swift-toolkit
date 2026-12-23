@@ -13,7 +13,7 @@ import ReadiumShared
 /// So a chapter keeps its bytes and its own declaration, and WebKit decodes it, by the labels and the
 /// error recovery a browser has. Only UTF-16 is converted.
 enum EPUBChapterEncoding {
-    private static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
+    static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
 
     /// `data` as the later steps can edit it and WebKit still reads it.
     ///
@@ -27,14 +27,30 @@ enum EPUBChapterEncoding {
         case [0x00, 0x3C]: .utf16BigEndian
         default: nil
         }
-        if let utf16, let text = String(data: data, encoding: utf16) {
+        if let utf16 {
+            let text = String(data: data, encoding: utf16) ?? replacingUnpairedSurrogates(inUTF16: data)
             return byteOrderMark + Data(text.utf8)
         }
-        guard !data.starts(with: byteOrderMark), String(data: data, encoding: .utf8) != nil else {
+        guard
+            !data.starts(with: byteOrderMark),
+            String(data: data, encoding: .utf8) != nil,
+            declaredEncoding(in: data) == nil
+        else {
             return data
         }
-        let start = String(decoding: data.prefix(1024), as: UTF8.self)
-        return start.contains(#/(?i)<\?xml[^>]*encoding\s*=|<meta[^>]*charset\s*=/#) ? data : byteOrderMark + data
+        return byteOrderMark + data
+    }
+
+    /// UTF-16 `data`, which opens with a byte order mark or a `<`, with U+FFFD for each unpaired
+    /// surrogate, as WebKit reads it. Foundation refuses the whole chapter for one.
+    private static func replacingUnpairedSurrogates(inUTF16 data: Data) -> String {
+        let bytes = [UInt8](data)
+        let isBigEndian = bytes.starts(with: [0xFE, 0xFF]) || bytes.starts(with: [0x00, 0x3C])
+        let units = stride(from: 0, to: bytes.count - 1, by: 2).map { index in
+            let (first, second) = (UInt16(bytes[index]), UInt16(bytes[index + 1]))
+            return isBigEndian ? first << 8 | second : second << 8 | first
+        }
+        return String(decoding: units.first == 0xFEFF ? units.dropFirst() : units[...], as: UTF16.self)
     }
 
     /// `data`, edited by `transform`, which does not see a byte order mark. A chapter that is not UTF-8

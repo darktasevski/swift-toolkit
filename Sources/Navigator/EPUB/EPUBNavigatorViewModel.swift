@@ -291,7 +291,9 @@ protocol EPUBNavigatorViewModelDelegate: AnyObject {
             resource = resource.map { @Sendable in EPUBChapterEncoding.prepared($0) }
             if let repair = config.xhtmlRepairTransform {
                 resource = TransformingResource(resource) { @Sendable result in
-                    await result.asyncMap { data in await repair(href, data) }
+                    await result.asyncMap { data in
+                        EPUBChapterEncoding.isISO2022JP(data, servedAs: resolution.documentKind) ? data : await repair(href, data)
+                    }
                 }
             }
         }
