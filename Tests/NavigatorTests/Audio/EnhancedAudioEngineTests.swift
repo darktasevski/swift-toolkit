@@ -205,6 +205,50 @@ final class EnhancedAudioEngineTests: XCTestCase {
         XCTAssertEqual(fixture.finishes, 1)
     }
 
+    func testASkipPastTheEndFinishesThere() async throws {
+        let fixture = try await EngineFixture(seconds: 3)
+        fixture.engine.play()
+        fixture.engine.pause()
+
+        await fixture.engine.seek(to: 20)
+        XCTAssertEqual(fixture.engine.currentTime, 3, accuracy: 0.01)
+        fixture.engine.play()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        XCTAssertEqual(fixture.finishes, 1)
+        XCTAssertEqual(fixture.engine.state, .paused)
+        XCTAssertEqual(fixture.engine.currentTime, 3, accuracy: 0.01)
+
+        await fixture.engine.seek(to: 0.5)
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.engine.state, .playing)
+        XCTAssertLessThan(fixture.engine.currentTime, 1)
+        XCTAssertEqual(fixture.finishes, 1)
+    }
+
+    func testASeekWhilePlayingPastTheEndFinishesThere() async throws {
+        let fixture = try await EngineFixture.playing()
+
+        await fixture.engine.seek(to: 40)
+
+        XCTAssertEqual(fixture.finishes, 1)
+        XCTAssertEqual(fixture.engine.state, .paused)
+        XCTAssertEqual(fixture.engine.currentTime, 30, accuracy: 0.01)
+    }
+
+    func testASkipBeforeTheStartPlaysFromIt() async throws {
+        let fixture = try await EngineFixture.playing()
+        fixture.engine.pause()
+
+        await fixture.engine.seek(to: -10)
+        XCTAssertEqual(fixture.engine.currentTime, 0)
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.engine.state, .playing)
+        try await fixture.assertPlays(from: 0)
+    }
+
     // MARK: Silence skipping
 
     func testAPauseDuringASilenceIsNotSkipped() async throws {

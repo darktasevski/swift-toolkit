@@ -240,7 +240,10 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             seekOffset = startTime
             lastKnownTime = startTime
 
-            scheduleFile(audioFile, from: startTime)
+            guard scheduleFile(audioFile, from: startTime) else {
+                finishPlaying()
+                return
+            }
             guard startPlayerNode(before: deadline) else {
                 stopLostOutput()
                 return
@@ -273,6 +276,10 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     public func seek(to time: Double) async -> Bool {
         guard let audioFile = currentAudioFile else { return false }
 
+        // A relative skip can land outside the file, and a negative start frame raises an Objective-C
+        // exception.
+        let time = max(0, min(time, duration ?? time))
+
         let wasPlaying = isPlaying
         if wasPlaying {
             playerNode.stop()
@@ -294,7 +301,10 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         lastKnownTime = time
 
         if wasPlaying {
-            scheduleFile(audioFile, from: time)
+            guard scheduleFile(audioFile, from: time) else {
+                finishPlaying()
+                return true
+            }
             if startPlayerNode(before: ContinuousClock.now + outputWait) {
                 isPlaying = true
                 delegate?.engine(self, didChangeState: .playing)
@@ -582,7 +592,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         delegate?.engine(self, didChangeState: .paused)
     }
 
-    private func scheduleFile(_ audioFile: AVAudioFile, from time: Double) {
+    /// Returns false, with nothing scheduled, when `time` leaves nothing to play.
+    private func scheduleFile(_ audioFile: AVAudioFile, from time: Double) -> Bool {
         // Increment generation to invalidate any pending completion handlers
         scheduleGeneration += 1
         let currentGeneration = scheduleGeneration
@@ -594,9 +605,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         let totalFrames = audioFile.length
 
         guard startFrame < totalFrames else {
-            // At or past end of file
-            delegate?.engineDidFinishPlaying(self)
-            return
+            return false
         }
 
         let framesToPlay = AVAudioFrameCount(totalFrames - startFrame)
@@ -614,6 +623,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
                 self?.handlePlaybackCompletion(generation: currentGeneration)
             }
         }
+        return true
     }
 
     private func handlePlaybackCompletion(generation: Int) {
@@ -621,6 +631,10 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         guard generation == scheduleGeneration else { return }
         guard isPlaying else { return }
 
+        finishPlaying()
+    }
+
+    private func finishPlaying() {
         isPlaying = false
         lastKnownTime = duration ?? lastKnownTime
         stopTimeUpdates()
