@@ -236,7 +236,10 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             lastKnownTime = startTime
 
             scheduleFile(audioFile, from: startTime)
-            playerNode.play()
+            guard startPlayerNode() else {
+                stopStalledOutput()
+                return
+            }
             isPlaying = true
             startTimeUpdates()
             startLevelMetering()
@@ -285,9 +288,12 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
         if wasPlaying {
             scheduleFile(audioFile, from: time)
-            playerNode.play()
-            isPlaying = true
-            delegate?.engine(self, didChangeState: .playing)
+            if startPlayerNode() {
+                isPlaying = true
+                delegate?.engine(self, didChangeState: .playing)
+            } else {
+                stopStalledOutput()
+            }
         }
 
         return true
@@ -323,7 +329,10 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     // MARK: - Private Properties
 
-    private let audioEngine = AVAudioEngine()
+    /// Internal so a test can stall its output.
+    let audioEngine = AVAudioEngine()
+    /// How long a start waits for the output to render. Internal so a test can shorten it.
+    var outputWait: Duration = .seconds(5)
     private let playerNode = AVAudioPlayerNode()
     private let timePitchNode = AVAudioUnitTimePitch()
     private var dynamicsProcessor: AVAudioUnitEffect?
@@ -536,6 +545,36 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
         // Prepare the engine
         audioEngine.prepare()
+    }
+
+    /// Starts the player node once the output renders a cycle. Returns false when it renders none:
+    /// an output whose route was lost can still report itself running.
+    ///
+    /// `AVAudioPlayerNode.play()` waits for that cycle too, but raises an Objective-C exception, which
+    /// Swift cannot catch, after five seconds without one. A start at a time already rendered begins
+    /// at once and never waits. iOS 27's `playAudio()` throws instead, and can replace this once iOS 27
+    /// is the oldest supported version.
+    private func startPlayerNode() -> Bool {
+        let staleTime = playerNode.lastRenderTime?.sampleTime
+        let deadline = ContinuousClock.now + outputWait
+        while audioEngine.isRunning, ContinuousClock.now < deadline {
+            if let time = playerNode.lastRenderTime, time.isSampleTimeValid, time.sampleTime != staleTime {
+                playerNode.play(at: time)
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        return false
+    }
+
+    /// Stops the audio engine, so that the next `play()` starts the hardware again.
+    private func stopStalledOutput() {
+        log(.error, "The audio output rendered nothing, playback is paused")
+        audioEngine.stop()
+        isPlaying = false
+        stopTimeUpdates()
+        stopLevelMetering()
+        delegate?.engine(self, didChangeState: .paused)
     }
 
     private func scheduleFile(_ audioFile: AVAudioFile, from time: Double) {
