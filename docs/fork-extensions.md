@@ -430,6 +430,17 @@ The script tests have no layout, so the three calls are tested in a hosted web v
 | --- | --- |
 | `Tests/StreamerTests/Parser/EPUB/OPFParserSpineFallbackTests.swift`, `Fixtures/OPF/fallback-also-in-spine.opf`, `Fixtures/OPF/fallback-bitmap-also-in-spine.opf`, `Fixtures/OPF/fallback-non-linear-in-spine.opf` | 3 tests, in their own fork file so that a merge of upstream's `OPFParserTests.swift`, which 4.0 rewrites as Swift Testing, cannot drop them. An item that is an earlier item's fallback keeps its own spine position, and the earlier item gets no alternate. An HTML item whose bitmap fallback is its own spine item is not swapped, and the book is not inferred as Divina. A fallback whose only itemref is non-linear is still the earlier item's alternate. |
 
+## A damaged ZIP entry ends as a read error
+
+`unzReadCurrentFile` answers a negative code for damaged deflate data. `MinizipFile` converted it to
+`UInt64` before testing its sign, which traps, so reading a damaged entry crashed the app and the
+`readFailed` branch could not run.
+
+| Path | Change | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Shared/Toolkit/ZIP/Minizip/MinizipContainer.swift` | `readFromCurrentOffset(length:consumer:)` tests the code's sign before converting it. | Yes. |
+| `Tests/SharedTests/Toolkit/ZIP/MinizipContainerTests.swift`, `Fixtures/Archive/damaged-deflate.zip` | 1 test: an entry damaged at its first byte, and one damaged after more than one read's worth of good data, each fail with a decoding error; a healthy entry of the same archive still reads. | Yes. |
+
 ## Fixed pages sit inside unequal safe area insets
 
 `FixedPage.layoutPage()` placed a page with CSS px offsets in a wrapper document zoomed by `initial-scale`, so each offset moved the page by the offset times the zoom. A fitting page was centred at `calc(50% + (top - bottom)px)`, which is the safe-area midpoint only at a zoom of 0.5: with a notch and a home indicator, a portrait page lost its bottom edge and a landscape page its top edge. A page overflowing a width fit started `insets.top` CSS px down, `insets.top × zoom` points, under the status bar or notch when the zoom is below 1. A fitting page's `top` is now the safe-area midpoint as a percentage of the full height, which no zoom changes, and an overflowing page starts `insets.top / zoom` CSS px down. Both are formulas inside the private layout function, so neither has an additive form.

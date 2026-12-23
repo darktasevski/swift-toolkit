@@ -158,6 +158,24 @@ class MinizipContainerTests: XCTestCase {
         )
     }
 
+    /// `damaged-deflate.zip` holds a healthy entry and two whose deflate data hits a block of the
+    /// reserved type: `damaged.txt` at its first byte, `damaged-late.txt` after 40,000 good bytes,
+    /// more than one read of Minizip's.
+    func testReadDamagedCompressedEntryFails() async throws {
+        let container = try await container(for: "damaged-deflate.zip")
+        for path in ["damaged.txt", "damaged-late.txt"] {
+            let entry = try XCTUnwrap(try container[XCTUnwrap(AnyURL(path: path))])
+            guard case .failure(.decoding) = await entry.read() else {
+                XCTFail("Expected a decoding error reading \(path)")
+                continue
+            }
+        }
+
+        let healthy = try XCTUnwrap(try container[XCTUnwrap(AnyURL(path: "healthy.txt"))])
+        let data = try await healthy.read().get()
+        XCTAssertEqual(String(data: data, encoding: .utf8), "Healthy entry.\n")
+    }
+
     private func AssertEntry(
         path: String,
         in container: Container,

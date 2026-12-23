@@ -325,16 +325,17 @@ private final class MinizipFile {
         while totalBytesRead < length {
             let bytesToRead = min(UInt64(bufferLength), length - totalBytesRead)
             var buffer = [CUnsignedChar](repeating: 0, count: Int(bytesToRead))
-            let bytesRead = UInt64(unzReadCurrentFile(file, &buffer, UInt32(bytesToRead)))
-            if bytesRead == 0 {
-                break
-            }
-            if bytesRead > 0 {
-                totalBytesRead += bytesRead
-                consumer(buffer, bytesRead)
-            } else {
+            // Negative for an entry Minizip can't read, e.g. damaged deflate data.
+            let status = unzReadCurrentFile(file, &buffer, UInt32(bytesToRead))
+            guard status >= 0 else {
                 throw MinizipError.readFailed
             }
+            guard status > 0 else {
+                break
+            }
+            let bytesRead = UInt64(status)
+            totalBytesRead += bytesRead
+            consumer(buffer, bytesRead)
         }
     }
 
