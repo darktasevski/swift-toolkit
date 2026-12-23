@@ -34,6 +34,24 @@ final class EPUBSpreadViewNetworkDeadEndTests: EPUBSpreadViewTestCase {
         }
     }
 
+    /// The navigator an app builds names neither protection, so it has the ones the view model
+    /// defaults to. The proxy's description is the only place its endpoint can be read back.
+    func testANavigatorOverAPackagedPublicationUsesTheUnreachableDeadEndAndBlocksOutsideLoads() throws {
+        let navigator = try EPUBNavigatorViewController(
+            publication: Publication(manifest: Manifest(
+                metadata: Metadata(title: "Packaged publication"),
+                readingOrder: [Link(href: "chapter.html", mediaType: .html)]
+            )),
+            initialLocation: nil
+        )
+
+        let proxies = navigator.viewModel.websiteDataStore.proxyConfigurations.map(\.debugDescription)
+        XCTAssertEqual(proxies.count, 1)
+        let proxy = try XCTUnwrap(proxies.first)
+        XCTAssertTrue(proxy.contains("\(EPUBNetworkDeadEnd.unreachable.endpoint)"), proxy)
+        XCTAssertTrue(navigator.viewModel.blocksOutsideLoads)
+    }
+
     /// A publication served from its own base URL is not served under the policy, and keeps the
     /// default store.
     func testAPublicationServedFromItsOwnBaseURLKeepsTheDefaultStore() {

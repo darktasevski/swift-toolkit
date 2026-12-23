@@ -39,6 +39,7 @@ enum EPUBSpreadViewHosting {
     /// the suites that wait for a load off a window frame theirs: a web view with no size may not load.
     static func makeReflowableSpreadView(
         chapter html: String,
+        scripts: [WKUserScript] = [],
         networkDeadEnd: EPUBNetworkDeadEnd = .unreachable,
         blocksOutsideLoads: Bool = true
     ) -> EPUBReflowableSpreadView {
@@ -48,7 +49,7 @@ enum EPUBSpreadViewHosting {
             networkDeadEnd: networkDeadEnd,
             blocksOutsideLoads: blocksOutsideLoads
         )
-        let spreadView = EPUBReflowableSpreadView(viewModel: viewModel, spread: spread, scripts: [], animatedLoad: false)
+        let spreadView = EPUBReflowableSpreadView(viewModel: viewModel, spread: spread, scripts: scripts, animatedLoad: false)
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         return spreadView
     }
