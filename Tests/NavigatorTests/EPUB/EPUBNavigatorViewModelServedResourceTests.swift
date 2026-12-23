@@ -203,6 +203,47 @@ import XCTest
         }
     }
 
+    /// WebKit reads a declaration anywhere in the head, and none in a comment.
+    func testWebKitReadsAChapterWithALongStyleBeforeItsDeclaration() async throws {
+        func html(_ declaration: String, _ text: String) -> String {
+            let style = String(repeating: "p { margin: 0 } ", count: 100)
+            return "<!doctype html><html><head><style>\(style)</style>\(declaration)</head><body><p>\(text)</p></body></html>"
+        }
+        let rows: [(name: String, markup: String, encoding: String.Encoding, text: String)] = [
+            ("ISO-2022-JP", html("<meta charset='ISO-2022-JP'>", "日本語"), .iso2022JP, "日本語"),
+            ("UTF-8, undeclared", html("<!-- <meta charset='iso-8859-1'> -->", "café Ł"), .utf8, "café Ł"),
+        ]
+        for row in rows {
+            let viewModel = try makeViewModel(documents: [
+                ServedDocument(href: "chapter", mediaType: .html, data: XCTUnwrap(row.markup.data(using: row.encoding))),
+            ])
+            let page = try await pageWebKitReads(at: "chapter", from: viewModel)
+            XCTAssertEqual(page.text, row.text, row.name)
+            XCTAssertEqual(page.hasReadiumCSS, true, row.name)
+        }
+    }
+
+    /// Half of a surrogate pair costs that character, not the page's styles.
+    func testAUTF16ChapterWithAnUnpairedSurrogateKeepsItsTextAndStyles() async throws {
+        let markup = "<!doctype html><html><head></head><body><p>café #Ł</p></body></html>"
+        let units = markup.utf16.map { $0 == 0x23 ? 0xD83D : $0 }
+        let littleEndian = Data(units.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
+        let bigEndian = Data(units.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+        for (name, data) in [
+            ("little-endian, marked", Data([0xFF, 0xFE]) + littleEndian),
+            ("big-endian, marked", Data([0xFE, 0xFF]) + bigEndian),
+            ("little-endian", littleEndian),
+            ("big-endian", bigEndian),
+        ] {
+            let viewModel = makeViewModel(documents: [
+                ServedDocument(href: "chapter", mediaType: .html, data: data),
+            ])
+            let page = try await pageWebKitReads(at: "chapter", from: viewModel)
+            XCTAssertEqual(page.text, "café \u{FFFD}Ł", name)
+            XCTAssertEqual(page.hasReadiumCSS, true, name)
+        }
+    }
+
     /// The host's repair reads UTF-8 only, so it is handed a UTF-16 chapter as UTF-8.
     func testTheRepairIsHandedAUTF16ChapterAsUTF8() async throws {
         let markup = #"<?xml version="1.0" encoding="UTF-16"?><html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>café Ł</body></html>"#
@@ -215,6 +256,25 @@ import XCTest
         let page = try await pageWebKitReads(at: "chapter", from: viewModel)
 
         XCTAssertEqual(page.text, "café Ł")
+    }
+
+    /// A chapter that is not UTF-8 reaches the CSS step as the book wrote it, since the host's repair
+    /// reads UTF-8, and that step runs on the main actor.
+    func testALegacyChapterWithTagsThatNeverCloseIsServedWithoutHoldingTheMainActor() async throws {
+        let markup = "<html>é" + String(repeating: "<html <head <body ", count: 2000)
+        let data = try XCTUnwrap(markup.data(using: .isoLatin1))
+        let viewModel = makeViewModel(documents: [
+            ServedDocument(href: "chapter.html", mediaType: .html, data: data),
+        ])
+        let relativeHREF = try XCTUnwrap(RelativeURL(path: "chapter.html"))
+        let optionalResponse = await viewModel.serve(href: relativeHREF)
+        let resource = try XCTUnwrap(optionalResponse).0
+
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        _ = try await resource.read().get()
+        let milliseconds = (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000
+
+        XCTAssertLessThan(milliseconds, 500)
     }
 
     // MARK: - Repair

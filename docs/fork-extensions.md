@@ -531,7 +531,7 @@ makes for a link's host when the link is touched, which happens before the click
 | `Sources/Navigator/EPUB/Scripts/src/stylesheet-settlement.js` (new) | `isStylesheetSettled(link, stylesheetSources)`: the link has a sheet, or its URL's protocol is outside the sources. Imported by `anchor-tracking.js`, exposed as `readium.isStylesheetSettled` by `index-reflowable.js` and as `spread.isStylesheetSettled` by both `index-fixed-wrapper-*.js`. |
 | `Sources/Navigator/EPUB/EPUBSpreadView+NavigationAdmission.swift` (new) | `navigationAdmission(for:navigationType:isMainFrame:issuedMainFrameLoad:publicationBaseURL:)`, a pure function, and `navigationPolicy(for:)`, which makes the delegate calls. |
 | `Sources/Navigator/EPUB/EPUBOutsideLoadBlock.swift` (new) | The rules; `prepare()`, which loads the stored list or compiles it, once a process and shared by its callers; and the public `EPUBNavigatorViewController.prepareOutsideLoadBlock()`, for a host that wants a failure before it presents a book. |
-| `Sources/Navigator/EPUB/EPUBChapterEncoding.swift` (new) | Keeps a chapter readable in any encoding. Upstream's Readium CSS step reads a chapter as UTF-8 only and serves an empty page for any other. `prepared` runs before the host's repair: it turns UTF-16 into UTF-8 and puts a byte order mark on it and on UTF-8 that declares nothing. `editing` lets the CSS step insert its ASCII and leaves every other byte of a legacy chapter alone, so WebKit decodes it by its own declaration. A malformed chapter in a legacy encoding is not repaired, since the host's repair reads UTF-8. |
+| `Sources/Navigator/EPUB/EPUBChapterEncoding.swift` (new) | Keeps a chapter readable in any encoding. Upstream's Readium CSS step reads a chapter as UTF-8 only and serves an empty page for any other. `prepared` runs before the host's repair: it turns UTF-16 into UTF-8 and puts a byte order mark on it and on UTF-8 that declares nothing. An unpaired surrogate in UTF-16 becomes U+FFFD, as in WebKit. A chapter that can be ISO-2022-JP, all ASCII bytes with its escapes, gets no mark wherever its declaration stands. `editing` lets the CSS step insert its ASCII and leaves every other byte of a legacy chapter alone, so WebKit decodes it by its own declaration. A malformed chapter in a legacy encoding is not repaired, since the host's repair reads UTF-8. |
 | `Sources/Navigator/EPUB/EPUBNetworkDeadEnd.swift` (new) | `unreachable`, an IPv4 multicast address, which TCP cannot connect to and nothing can listen on; `dataStore()`, the non-persistent store whose only proxy is the dead end; `init(endpoint:)`, for a test that listens where it points. |
 | `Sources/Navigator/EPUB/WebViewServer.swift` (upstream file) | `serve(at:contentSecurityPolicy:handler:)`; the value rides on the `.resources` route and is set as a header in `respond`. |
 | `Sources/Navigator/EPUB/EPUBNavigatorViewModel.swift` (upstream file) | Passes the policy when it registers the publication route, and keeps its stylesheet sources in `publicationStylesheetSources` (nil for a publication with its own base URL); `blocksOutsideLoads` is true for a publication on that route. The repair closure is `@Sendable`, so it runs where the resource is read and not on the main actor. Its publication initializer takes an `EPUBNetworkDeadEnd`, `.unreachable` unless a test passes its own, and sets `websiteDataStore`: the dead end's `dataStore()` for the publication route, `.default()` for a publication with its own base URL. |
@@ -545,7 +545,7 @@ makes for a link's host when the link is touched, which happens before the click
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewTestCase.swift` (new) | The base of the suites that load a spread: it prepares the block. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewImageActivationTests.swift` (new) | 1 test: of four tapped images only the packaged one reaches the delegate. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewContentPolicyTests.swift` (new) | 5 hosted tests: no book script runs on a current, preloaded or rebuilt spread; a `srcdoc` frame loads under the policy as the book wrote it; a refresh in the main frame leaves the spread on its document; one-page and two-page fixed spreads still run the wrapper's script. |
-| `Tests/NavigatorTests/EPUB/EPUBNavigatorViewModelServedResourceTests.swift`, `EPUBSpreadViewCommandOutcomeTests.swift` | The header on full and partial responses, the text WebKit reads from a chapter in each of 19 encodings and declarations in both layouts, a UTF-16 chapter handed to the repair as UTF-8, the repair off the main actor, and a refused stylesheet reaching readiness and not delaying anchor tracking. |
+| `Tests/NavigatorTests/EPUB/EPUBNavigatorViewModelServedResourceTests.swift`, `EPUBSpreadViewCommandOutcomeTests.swift` | The header on full and partial responses, the text WebKit reads from a chapter in each of 19 encodings and declarations in both layouts, a declaration after a long style, a UTF-16 chapter with an unpaired surrogate, a legacy chapter whose tags never close, a UTF-16 chapter handed to the repair as UTF-8, the repair off the main actor, and a refused stylesheet reaching readiness and not delaying anchor tracking. |
 | `Tests/NavigatorTests/EPUB/EPUBSpreadViewExternalLinkClickTests.swift` | Its fixture builds from the test's own page world what a book script used to build, since the policy stops a script in the chapter. |
 
 Upstreamable: not as it stands. Upstream runs publication scripts and lets a publication load from
@@ -561,6 +561,27 @@ navigator's first spread, the URL every `issueMainFrameLoad` call passes, the si
 views' stylesheet waits and in `anchor-tracking.js`, its export from the reflowable and both
 fixed-wrapper entries, and the `stylesheetSources` argument each wait and
 `initAnchorTracking(in:anchorIds:stylesheetSources:)` receive.
+
+## Finding a chapter's root tags takes one pass
+
+The Readium CSS step found the `html`, `head` and `body` tags, and their `dir` attributes, with
+patterns that could take time proportional to the square of the page size, on the main actor.
+
+### Modified upstream files
+
+| File | Change |
+| --- | --- |
+| `Sources/Navigator/Toolkit/HTMLInjection.swift` | The start tag's pattern matches an unclosed tag as well, which ends the search, and `startTagRange(in:)` refuses it. `locate(_:in:)` goes through `startTagRange(in:)`. |
+| `Sources/Navigator/EPUB/CSS/ReadiumCSS.swift` | `willInject(in:)` finds the `html` and `body` tags first and then the `dir` attribute inside each. The result is the same. |
+
+### Tests
+
+`Tests/NavigatorTests/EPUB/CSS/ReadiumCSSSearchTests.swift` (new), 5 tests: the search time, an
+unclosed tag, a tag with a `<` in an attribute, a tag whose end joins the character before it, and the
+`dir` attributes removed. `EPUBNavigatorViewModelServedResourceTests.swift` holds the time of a legacy
+chapter served to the page.
+
+Upstreamable: yes, both edits stand alone.
 
 ## Upstream-rebase guidance
 

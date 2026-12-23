@@ -139,9 +139,20 @@ extension ReadiumCSS {
 
 extension ReadiumCSS: HTMLInjectable {
     func willInject(in html: String) -> String {
-        // Removes any dir attributes in html/body.
-        let range = NSRange(html.startIndex..., in: html)
-        return dirRegex.stringByReplacingMatches(in: html, options: [], range: range, withTemplate: "$1")
+        // Removes any dir attributes in html/body. The tags are found first and the attribute inside
+        // each: one pattern for both takes quadratic time when an attribute is missing.
+        let source = html as NSString
+        let result = NSMutableString(capacity: source.length)
+        var copied = 0
+        for tag in rootTagRegex.matches(in: html, range: NSRange(location: 0, length: source.length)) {
+            guard let dir = dirRegex.matches(in: html, range: tag.range).last?.range else {
+                continue
+            }
+            result.append(source.substring(with: NSRange(location: copied, length: dir.location - copied)))
+            copied = dir.upperBound
+        }
+        result.append(source.substring(from: copied))
+        return result as String
     }
 
     /// https://github.com/readium/readium-css/blob/develop/docs/CSS06-stylesheets_order.md
@@ -244,7 +255,12 @@ extension ReadiumCSS: HTMLInjectable {
     }
 }
 
+private let rootTagRegex = try! NSRegularExpression(
+    pattern: "<(?:html|body)[^>]*",
+    options: .caseInsensitive
+)
+
 private let dirRegex = try! NSRegularExpression(
-    pattern: "(<(?:html|body)[^>]*)\\s+dir=[\"']\\w*[\"']",
-    options: [.caseInsensitive, .anchorsMatchLines]
+    pattern: "\\sdir=[\"']\\w*[\"']",
+    options: .caseInsensitive
 )

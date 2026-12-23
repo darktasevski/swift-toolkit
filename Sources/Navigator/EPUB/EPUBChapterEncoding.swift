@@ -27,14 +27,39 @@ enum EPUBChapterEncoding {
         case [0x00, 0x3C]: .utf16BigEndian
         default: nil
         }
-        if let utf16, let text = String(data: data, encoding: utf16) {
+        if let utf16 {
+            let text = String(data: data, encoding: utf16) ?? replacingUnpairedSurrogates(inUTF16: data)
             return byteOrderMark + Data(text.utf8)
         }
-        guard !data.starts(with: byteOrderMark), String(data: data, encoding: .utf8) != nil else {
+        guard
+            !data.starts(with: byteOrderMark),
+            String(data: data, encoding: .utf8) != nil,
+            !mayBeISO2022JP(data)
+        else {
             return data
         }
         let start = String(decoding: data.prefix(1024), as: UTF8.self)
         return start.contains(#/(?i)<\?xml[^>]*encoding\s*=|<meta[^>]*charset\s*=/#) ? data : byteOrderMark + data
+    }
+
+    /// UTF-16 `data`, which opens with a byte order mark or a `<`, with U+FFFD for each unpaired
+    /// surrogate, as WebKit reads it. Foundation refuses the whole chapter for one.
+    private static func replacingUnpairedSurrogates(inUTF16 data: Data) -> String {
+        let bytes = [UInt8](data)
+        let isBigEndian = bytes.starts(with: [0xFE, 0xFF]) || bytes.starts(with: [0x00, 0x3C])
+        let units = stride(from: 0, to: bytes.count - 1, by: 2).map { index in
+            let (first, second) = (UInt16(bytes[index]), UInt16(bytes[index + 1]))
+            return isBigEndian ? first << 8 | second : second << 8 | first
+        }
+        return String(decoding: units.first == 0xFEFF ? units.dropFirst() : units[...], as: UTF16.self)
+    }
+
+    /// Whether `data`, valid as UTF-8, can be ISO-2022-JP, the one encoding WebKit reads that writes
+    /// other scripts in ASCII bytes: an escape and a `$` or `(` start each run. Its declaration can
+    /// stand anywhere in the head, so the bytes tell and not a search for it.
+    private static func mayBeISO2022JP(_ data: Data) -> Bool {
+        data.allSatisfy { $0 < 0x80 }
+            && [0x24, 0x28].contains { data.range(of: Data([0x1B, $0])) != nil }
     }
 
     /// `data`, edited by `transform`, which does not see a byte order mark. A chapter that is not UTF-8
