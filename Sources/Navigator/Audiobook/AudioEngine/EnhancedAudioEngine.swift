@@ -106,7 +106,9 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     }
 
     public var currentTime: Double {
-        guard let nodeTime = playerNode.lastRenderTime,
+        // A node that has rendered nothing returns a time with nothing valid, on which
+        // `playerTime(forNodeTime:)` raises an Objective-C exception.
+        guard let nodeTime = playerNode.lastRenderTime, nodeTime.isSampleTimeValid,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime)
         else {
             return lastKnownTime
@@ -225,6 +227,9 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
                 try audioEngine.start()
             }
 
+            // Before `currentTime`: the first read of a node's render time waits for the output too.
+            let deadline = ContinuousClock.now + outputWait
+
             // Capture current position before scheduling (uses lastKnownTime when paused)
             let startTime = currentTime
 
@@ -236,7 +241,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             lastKnownTime = startTime
 
             scheduleFile(audioFile, from: startTime)
-            guard startPlayerNode() else {
+            guard startPlayerNode(before: deadline) else {
                 stopStalledOutput()
                 return
             }
@@ -259,6 +264,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         isPlaying = false
         stopTimeUpdates()
         stopLevelMetering()
+        // The next start opens the current route, rather than one lost during playback or the pause.
+        audioEngine.stop()
         delegate?.engine(self, didChangeState: .paused)
     }
 
@@ -288,7 +295,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
         if wasPlaying {
             scheduleFile(audioFile, from: time)
-            if startPlayerNode() {
+            if startPlayerNode(before: ContinuousClock.now + outputWait) {
                 isPlaying = true
                 delegate?.engine(self, didChangeState: .playing)
             } else {
@@ -547,20 +554,16 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         audioEngine.prepare()
     }
 
-    /// Starts the player node once the output renders a cycle. Returns false when it renders none:
-    /// an output whose route was lost can still report itself running.
-    ///
-    /// `AVAudioPlayerNode.play()` waits for that cycle too, but raises an Objective-C exception, which
-    /// Swift cannot catch, after five seconds without one. A start at a time already rendered begins
-    /// at once and never waits. iOS 27's `playAudio()` throws instead, and can replace this once iOS 27
-    /// is the oldest supported version.
-    private func startPlayerNode() -> Bool {
+    /// Starts the player node once the output renders a cycle, or returns false when it renders none.
+    /// Stands in for `AVAudioPlayerNode.play()`, which raises an uncatchable exception after five seconds
+    /// without a cycle, until iOS 27's throwing `playAudio()` can replace it.
+    private func startPlayerNode(before deadline: ContinuousClock.Instant) -> Bool {
         let staleTime = playerNode.lastRenderTime?.sampleTime
-        let deadline = ContinuousClock.now + outputWait
         while audioEngine.isRunning, ContinuousClock.now < deadline {
             if let time = playerNode.lastRenderTime, time.isSampleTimeValid, time.sampleTime != staleTime {
                 playerNode.play(at: time)
-                return true
+                // An audio engine that the system stopped meanwhile ignores the start.
+                return playerNode.isPlaying
             }
             Thread.sleep(forTimeInterval: 0.005)
         }

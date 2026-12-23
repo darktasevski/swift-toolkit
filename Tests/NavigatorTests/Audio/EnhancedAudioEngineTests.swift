@@ -7,68 +7,147 @@
 import AVFoundation
 @testable import ReadiumNavigator
 import Synchronization
-import Testing
+import XCTest
 
-/// An output whose route was lost can report itself running and render nothing. AVFAudio's own wait
-/// for it raises an exception after five seconds, so these stalls end sooner: a start that uses that
-/// wait plays late here, and fails an assertion instead of ending the test process.
+/// An output whose route was lost can report itself running and render nothing.
+///
+/// XCTest, because these tests block the main actor, which would time out the Swift Testing suites
+/// that run beside each other.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
-struct EnhancedAudioEngineTests {
-    /// The positive control for the stalled starts: the same file plays, from the time it was given.
-    @Test func playsFromTheSeekedTime() async throws {
+final class EnhancedAudioEngineTests: XCTestCase {
+    // MARK: Outputs that render
+
+    func testPlaysFromTheSeekedTime() async throws {
         let fixture = try await EngineFixture()
         await fixture.engine.seek(to: 10)
 
         fixture.engine.play()
 
-        #expect(fixture.engine.state == .playing)
-        #expect((9.9 ..< 12).contains(fixture.engine.currentTime))
-        try await fixture.waitUntil { fixture.engine.currentTime > 10.2 }
+        XCTAssertEqual(fixture.engine.state, .playing)
+        try await fixture.assertPlays(from: 10)
     }
 
-    @Test func aPlayWhoseOutputRendersNothingEndsPaused() async throws {
-        let fixture = try await EngineFixture()
-        fixture.engine.play()
-        try #require(fixture.engine.state == .playing)
+    func testASeekWhilePlayingPlaysOn() async throws {
+        let fixture = try await EngineFixture.playing()
+
+        await fixture.engine.seek(to: 10)
+
+        XCTAssertEqual(fixture.engine.state, .playing)
+        XCTAssertEqual(fixture.states, [.paused, .playing, .playing])
+        try await fixture.assertPlays(from: 10)
+    }
+
+    func testASkipPlaysOnFromTheNewTime() async throws {
+        let fixture = try await EngineFixture.playing()
+
         fixture.engine.pause()
         await fixture.engine.seek(to: 10)
-        try await fixture.stallOutput()
-
         fixture.engine.play()
 
-        #expect(fixture.engine.state == .paused)
-        #expect(fixture.engine.currentTime == 10)
-        #expect(fixture.states.last == .paused)
+        XCTAssertEqual(fixture.engine.state, .playing)
+        XCTAssertEqual(fixture.states, [.paused, .playing, .paused, .playing])
+        try await fixture.assertPlays(from: 10)
     }
 
-    @Test func aSeekWhilePlayingWhoseOutputRendersNothingEndsPaused() async throws {
-        let fixture = try await EngineFixture()
-        fixture.engine.play()
-        try #require(fixture.engine.state == .playing)
-        try await fixture.stallOutput()
+    func testAResumePlaysOnFromThePause() async throws {
+        let fixture = try await EngineFixture.playing()
+        await fixture.engine.seek(to: 10)
+        try await fixture.assertPlays(from: 10)
+        fixture.engine.pause()
+        let pausedTime = fixture.engine.currentTime
 
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.engine.state, .playing)
+        try await fixture.assertPlays(from: pausedTime)
+    }
+
+    func testPauseStopsTheHardwareAndKeepsTheTime() async throws {
+        let fixture = try await EngineFixture.playing()
         await fixture.engine.seek(to: 10)
 
-        #expect(fixture.engine.state == .paused)
-        #expect(fixture.engine.currentTime == 10)
-        #expect(fixture.states.last == .paused)
+        fixture.engine.pause()
+
+        XCTAssertFalse(fixture.engine.audioEngine.isRunning)
+        XCTAssertEqual(fixture.engine.currentTime, 10, accuracy: 2)
     }
 
-    @Test func playsAgainOnceTheOutputRenders() async throws {
-        let fixture = try await EngineFixture()
-        fixture.engine.play()
-        try #require(fixture.engine.state == .playing)
+    // MARK: Outputs that render nothing
+
+    /// The pause, seek and play that a skip makes.
+    func testASkipOnAStalledOutputPlaysOn() async throws {
+        let fixture = try await EngineFixture.playing()
+        try await fixture.stallOutput()
+
+        // Shorter than the stall, so waiting on the stalled output cannot pass.
+        fixture.engine.outputWait = .seconds(2)
         fixture.engine.pause()
         await fixture.engine.seek(to: 10)
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.engine.state, .playing)
+        try await fixture.assertPlays(from: 10)
+    }
+
+    func testAPlayWhoseOutputRendersNothingEndsPausedAndTheNextOnePlays() async throws {
+        let fixture = try await EngineFixture.playing()
+        fixture.engine.pause()
+        await fixture.engine.seek(to: 10)
+        try fixture.engine.audioEngine.start()
         try await fixture.stallOutput()
+
+        fixture.engine.outputWait = .milliseconds(500)
         fixture.engine.play()
-        try #require(fixture.engine.state == .paused)
+
+        XCTAssertEqual(fixture.engine.state, .paused)
+        XCTAssertEqual(fixture.engine.currentTime, 10)
+        XCTAssertEqual(fixture.states, [.paused, .playing, .paused, .paused])
+        XCTAssertFalse(fixture.engine.audioEngine.isRunning)
+
+        fixture.engine.outputWait = .seconds(5)
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.engine.state, .playing)
+        try await fixture.assertPlays(from: 10)
+    }
+
+    /// AVFAudio waits five seconds of its own the first time a node's render time is read, so the stall
+    /// outlasts that and not a second wait after it.
+    func testAFirstPlayWhoseOutputRendersNothingEndsPaused() async throws {
+        let fixture = try await EngineFixture()
+        await fixture.engine.seek(to: 10)
+        try fixture.engine.audioEngine.start()
+        try await fixture.stallOutput(seconds: 8)
 
         fixture.engine.play()
 
-        #expect(fixture.engine.state == .playing)
-        try await fixture.waitUntil { fixture.engine.currentTime > 10.2 }
+        XCTAssertEqual(fixture.engine.state, .paused)
+        XCTAssertEqual(fixture.engine.currentTime, 10)
+        XCTAssertEqual(fixture.states, [.paused, .paused])
+    }
+
+    func testASeekWhilePlayingWhoseOutputRendersNothingEndsPaused() async throws {
+        let fixture = try await EngineFixture.playing()
+        try await fixture.stallOutput()
+
+        fixture.engine.outputWait = .milliseconds(500)
+        await fixture.engine.seek(to: 10)
+
+        XCTAssertEqual(fixture.engine.state, .paused)
+        XCTAssertEqual(fixture.engine.currentTime, 10)
+        XCTAssertEqual(fixture.states, [.paused, .playing, .paused])
+    }
+
+    /// The system stops the audio engine when the route's format changes.
+    func testASeekWhilePlayingOnAStoppedAudioEngineEndsPaused() async throws {
+        let fixture = try await EngineFixture.playing()
+        fixture.engine.audioEngine.stop()
+
+        await fixture.engine.seek(to: 10)
+
+        XCTAssertEqual(fixture.engine.state, .paused)
+        XCTAssertEqual(fixture.engine.currentTime, 10)
+        XCTAssertEqual(fixture.states, [.paused, .playing, .paused])
     }
 }
 
@@ -78,6 +157,15 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
     private(set) var states: [AudioEnginePlaybackState] = []
     private let stall = OutputStall()
     private let fileURL: URL
+
+    static func playing() async throws -> EngineFixture {
+        let fixture = try await EngineFixture()
+        fixture.engine.play()
+        guard fixture.engine.state == .playing else {
+            throw SetupError.didNotPlay
+        }
+        return fixture
+    }
 
     init() async throws {
         fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
@@ -98,24 +186,35 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
         try? FileManager.default.removeItem(at: fileURL)
     }
 
-    /// Holds the next render cycle for longer than a start waits for one.
-    func stallOutput() async throws {
-        engine.outputWait = .milliseconds(500)
-        stall.request()
-        try await waitUntil { self.stall.isHolding }
-        #expect(engine.audioEngine.isRunning)
+    /// Holds the next render callback. The default ends before AVFAudio's own five-second wait would
+    /// raise, so a start that uses that wait fails an assertion instead of ending the test process.
+    func stallOutput(seconds: TimeInterval = 4) async throws {
+        stall.request(seconds: seconds)
+        try await waitUntil { stall.hasBegun }
+        XCTAssertTrue(engine.audioEngine.isRunning)
     }
 
-    func waitUntil(_ condition: () -> Bool) async throws {
+    func assertPlays(from time: Double, file: StaticString = #filePath, line: UInt = #line) async throws {
+        // A start can report a time just before its own, by the few buffers it schedules ahead.
+        XCTAssertGreaterThan(engine.currentTime, time - 0.1, file: file, line: line)
+        XCTAssertLessThan(engine.currentTime, time + 2, file: file, line: line)
+        try await waitUntil { engine.currentTime > time + 0.2 }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
         while !condition() {
+            guard ContinuousClock.now < deadline else {
+                throw SetupError.timedOut
+            }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
     }
 
     private static func writeSilence(seconds: Double, to url: URL) throws {
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1))
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1))
         let frames = AVAudioFrameCount(seconds * format.sampleRate)
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
     }
@@ -129,32 +228,36 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
     func engineDidFinishPlaying(_ engine: any AudioPlaybackEngine) {}
 }
 
-/// Blocks the render thread for one cycle, so the engine runs and completes none.
+private enum SetupError: Error {
+    case didNotPlay, timedOut
+}
+
+/// Blocks the render thread inside one callback, so the audio engine runs and completes no cycle.
 private final class OutputStall: Sendable {
-    private enum Phase {
-        case rendering, requested, holding
+    private struct State {
+        var requested: TimeInterval?
+        var hasBegun = false
     }
 
-    private let phase = Mutex(Phase.rendering)
+    private let state = Mutex(State())
 
-    var isHolding: Bool {
-        phase.withLock { $0 == .holding }
+    var hasBegun: Bool {
+        state.withLock { $0.hasBegun }
     }
 
-    func request() {
-        phase.withLock { $0 = .requested }
+    func request(seconds: TimeInterval) {
+        state.withLock { $0 = State(requested: seconds) }
     }
 
     nonisolated func makeNode() -> AVAudioSourceNode {
         AVAudioSourceNode { isSilence, _, _, buffers in
-            let holds = self.phase.withLock { phase in
-                guard phase == .requested else { return false }
-                phase = .holding
-                return true
+            let seconds = self.state.withLock { state -> TimeInterval? in
+                guard let seconds = state.requested else { return nil }
+                state = State(requested: nil, hasBegun: true)
+                return seconds
             }
-            if holds {
-                Thread.sleep(forTimeInterval: 2)
-                self.phase.withLock { $0 = .rendering }
+            if let seconds {
+                Thread.sleep(forTimeInterval: seconds)
             }
             isSilence.pointee = true
             for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
