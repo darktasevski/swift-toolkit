@@ -827,6 +827,13 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         let format = mixerNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { return }
 
+        // The tap times a silence by the clock, so one begun before a pause would include the pause.
+        silenceState.withLock { state in
+            if case .maybeSilent = state.detectionState {
+                state.detectionState = .speech
+            }
+        }
+
         mixerNode.installTap(onBus: 0, bufferSize: levelMeteringBufferSize, format: format) { [weak self] buffer, _ in
             guard let self else { return }
 

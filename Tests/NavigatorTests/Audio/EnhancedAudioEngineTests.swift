@@ -204,6 +204,26 @@ final class EnhancedAudioEngineTests: XCTestCase {
         XCTAssertLessThan(fixture.engine.currentTime, 1)
         XCTAssertEqual(fixture.finishes, 1)
     }
+
+    // MARK: Silence skipping
+
+    func testAPauseDuringASilenceIsNotSkipped() async throws {
+        let fixture = try await EngineFixture()
+        fixture.engine.silenceSkipConfiguration = SilenceSkipConfiguration(enabled: true)
+        fixture.engine.play()
+        // Into the silence, and before it has lasted long enough to be sped up.
+        try await fixture.waitUntil { fixture.engine.currentTime > 0.25 }
+        fixture.engine.pause()
+        let pausedTime = fixture.engine.currentTime
+        XCTAssertFalse(fixture.isSpeedingUp)
+
+        try await Task.sleep(nanoseconds: 8_000_000_000)
+        fixture.engine.play()
+        try await fixture.waitUntil { fixture.isSpeedingUp || fixture.skippedSilences > 0 }
+
+        XCTAssertEqual(fixture.skippedSilences, 0)
+        XCTAssertLessThan(fixture.engine.currentTime, pausedTime + 5)
+    }
 }
 
 @MainActor
@@ -211,6 +231,8 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
     let engine = EnhancedAudioEngine()
     private(set) var states: [AudioEnginePlaybackState] = []
     private(set) var finishes = 0
+    private(set) var isSpeedingUp = false
+    private(set) var skippedSilences = 0
     private let stall = OutputStall()
     private let fileURL: URL
 
@@ -283,6 +305,14 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
 
     func engineDidFinishPlaying(_ engine: any AudioPlaybackEngine) {
         finishes += 1
+    }
+
+    func engine(_ engine: any AudioPlaybackEngine, silenceSkipStateChanged isSkipping: Bool) {
+        isSpeedingUp = isSkipping
+    }
+
+    func engine(_ engine: any AudioPlaybackEngine, didSkipSilence duration: TimeInterval) {
+        skippedSilences += 1
     }
 }
 
