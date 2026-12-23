@@ -55,6 +55,8 @@ final class EnhancedAudioEngineTests: XCTestCase {
         try await fixture.assertPlays(from: 10)
         fixture.engine.pause()
         let pausedTime = fixture.engine.currentTime
+        // Past the seek, so a pause that forgets what was played since fails.
+        XCTAssertGreaterThan(pausedTime, 10.1)
 
         fixture.engine.play()
 
