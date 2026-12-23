@@ -295,6 +295,44 @@ import XCTest
         XCTAssertEqual(page.text, "café Ł")
     }
 
+    /// A repair reads UTF-8, which the bytes of ISO-2022-JP also are, and drops the escapes, since XML
+    /// cannot hold them. So a chapter WebKit reads as ISO-2022-JP does not go to it.
+    func testAChapterWebKitReadsAsISO2022JPIsNotHandedToTheRepair() async throws {
+        func html(_ head: String, _ text: String) -> String {
+            "<!doctype html><html><head>\(head)</head><body><p>\(text)</p></body></html>"
+        }
+        func xhtml(_ declaration: String, _ head: String, _ text: String) -> String {
+            #"\#(declaration)<html xmlns="http://www.w3.org/1999/xhtml"><head>\#(head)</head><body><p>\#(text)</p></body></html>"#
+        }
+        let xml = "<?xml version='1.0' encoding='ISO-2022-JP'?>"
+        let meta = "<meta http-equiv='Content-Type' content='text/html; charset=ISO-2022-JP'/>"
+        let rows: [(name: String, mediaType: MediaType, markup: String, encoding: String.Encoding, text: String, repaired: Bool)] = [
+            ("HTML", .html, html(meta, "日本語"), .iso2022JP, "日本語", false),
+            ("HTML with the encoding's other label", .html, html("<meta charset='csISO2022JP'>", "日本語"), .iso2022JP, "日本語", false),
+            ("XHTML", .xhtml, xhtml(xml, meta, "日本語"), .iso2022JP, "日本語", false),
+            ("HTML in ASCII alone", .html, html(meta, "text"), .ascii, "text", true),
+            ("HTML whose meta outranks its XML declaration", .html, xml + html("<meta charset='utf-8'>", "café \u{1B}$"), .utf8, "café $", true),
+            ("UTF-8 whose byte order mark outranks its meta", .html, "\u{FEFF}" + html(meta, "café \u{1B}$"), .utf8, "café $", true),
+            ("undeclared UTF-8 with an escape", .html, html("", "café \u{1B}$"), .utf8, "café $", true),
+            // An XML parser reads no <meta>, so WebKit takes this chapter for UTF-8.
+            ("XHTML with a meta alone", .xhtml, xhtml("", meta, "日本語"), .iso2022JP, "$BF|K\\8l(B", true),
+        ]
+        for row in rows {
+            let href = "chapter"
+            let repairs = Mutex(0)
+            let viewModel = try makeViewModel(documents: [
+                ServedDocument(href: href, mediaType: row.mediaType, data: XCTUnwrap(row.markup.data(using: row.encoding))),
+            ], config: .init(xhtmlRepairTransform: { _, data in
+                repairs.withLock { $0 += 1 }
+                return Data(data.filter { $0 != 0x1B })
+            }))
+            let page = try await pageWebKitReads(at: href, from: viewModel)
+            XCTAssertEqual(page.text, row.text, row.name)
+            XCTAssertEqual(page.hasReadiumCSS, true, row.name)
+            XCTAssertEqual(repairs.withLock { $0 } > 0, row.repaired, row.name)
+        }
+    }
+
     /// The CSS step runs on the main actor, and no repair, which reads UTF-8, comes before it for a
     /// chapter in Latin-1.
     func testALegacyChapterWithTagsThatNeverCloseIsServedWithoutHoldingTheMainActor() async throws {

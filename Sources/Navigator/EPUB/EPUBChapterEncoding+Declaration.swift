@@ -6,48 +6,64 @@
 
 import Foundation
 import ReadiumInternal
+import ReadiumShared
 
 extension EPUBChapterEncoding {
-    /// Whether WebKit finds the encoding of the HTML page `data` in the page: in an XML declaration, or in
-    /// a `<meta>`.
-    ///
-    /// The rules are those of WebKit's `HTMLMetaCharsetParser`. It looks for the `<meta>` until the head
-    /// ends, and at least in the first 1,024 bytes, past comments and the text of a script, a style or a
-    /// title.
-    static func declaresEncoding(_ data: Data) -> Bool {
-        guard let page = String(data: data, encoding: .isoLatin1) else {
+    /// Whether WebKit reads `data`, a chapter served as `kind`, as ISO-2022-JP. Its text is ASCII bytes
+    /// between escapes, so it passes for UTF-8, and a step that reads UTF-8 loses the escapes.
+    static func isISO2022JP(_ data: Data, servedAs kind: EPUBServedDocumentKind) -> Bool {
+        guard
+            !data.starts(with: byteOrderMark),
+            data.contains(0x1B),
+            let encoding = declaredEncoding(in: data, servedAs: kind)
+        else {
             return false
+        }
+        return ["iso-2022-jp", "csiso2022jp"].contains(encoding.lowercased())
+    }
+
+    /// The name of the encoding WebKit finds in `data`, a chapter served as `kind`: in an XML
+    /// declaration, or, for HTML, in a `<meta>`, which outranks it.
+    ///
+    /// The rules for the `<meta>` are those of WebKit's `HTMLMetaCharsetParser`. It looks for one until the
+    /// head ends, and at least in the first 1,024 bytes, past comments and the text of a script, a style or
+    /// a title.
+    static func declaredEncoding(in data: Data, servedAs kind: EPUBServedDocumentKind = .html) -> String? {
+        guard let page = String(data: data, encoding: .isoLatin1) else {
+            return nil
         }
         let source = page as NSString
         let range = NSRange(location: 0, length: source.length)
-        if
-            let match = xmlEncodingRegex.firstMatch(in: page, range: range),
-            isEncodingName(source.substring(with: match.range(at: 1)))
-        {
-            return true
+        var encoding = xmlEncodingRegex.firstMatch(in: page, range: range)
+            .flatMap { encodingName(source.substring(with: $0.range(at: 1))) }
+        guard kind == .html else {
+            return encoding
         }
-        var (isDeclared, isInHead) = (false, true)
+        var isInHead = true
         markupRegex.enumerateMatches(in: page, range: range) { match, _, stop in
             guard let match, isInHead || match.range.location < 1024 else {
                 stop.pointee = true
                 return
             }
             let name = match.range(withName: "name")
-            if name.location != NSNotFound {
-                let tag = source.substring(with: name).lowercased()
-                isDeclared = tag == "meta" && metaDeclaresEncoding(source.substring(with: match.range))
-                isInHead = isInHead && headTags.contains(tag)
+            guard name.location != NSNotFound else {
+                return
             }
-            stop.pointee = ObjCBool(isDeclared)
+            let tag = source.substring(with: name).lowercased()
+            isInHead = isInHead && headTags.contains(tag)
+            if tag == "meta", let metaEncoding = declaredEncoding(inMeta: source.substring(with: match.range)) {
+                encoding = metaEncoding
+                stop.pointee = true
+            }
         }
-        return isDeclared
+        return encoding
     }
 
-    /// Whether the `<meta>` tag names an encoding: in a `charset`, or in the `content` of an
+    /// The encoding a `<meta>` tag names: in a `charset`, or in the `content` of an
     /// `http-equiv="Content-Type"`.
-    private static func metaDeclaresEncoding(_ tag: String) -> Bool {
+    private static func declaredEncoding(inMeta tag: String) -> String? {
         guard tag.hasSuffix(">") else {
-            return false
+            return nil
         }
         var isContentType = false
         var contentEncoding: String?
@@ -55,7 +71,7 @@ extension EPUBChapterEncoding {
             let value = firstGroup(of: attribute, from: 2, in: tag) ?? ""
             switch firstGroup(of: attribute, from: 1, in: tag)?.lowercased() {
             case "charset":
-                return isEncodingName(value)
+                return encodingName(value)
             case "http-equiv":
                 isContentType = isContentType || value.lowercased() == "content-type"
             case "content":
@@ -65,16 +81,17 @@ extension EPUBChapterEncoding {
                 break
             }
         }
-        return isContentType && contentEncoding.map(isEncodingName) == true
+        return isContentType ? contentEncoding.flatMap(encodingName) : nil
     }
 
-    private static func isEncodingName(_ name: String) -> Bool {
+    /// `name` without the spaces around it, if it names an encoding.
+    private static func encodingName(_ name: String) -> String? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // The system finds a name that has other characters around it too, such as `gbk/`.
         guard name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_:.".contains($0)) }) else {
-            return false
+            return nil
         }
-        return CFStringConvertIANACharSetNameToEncoding(name as CFString) != kCFStringEncodingInvalidId
+        return CFStringConvertIANACharSetNameToEncoding(name as CFString) != kCFStringEncodingInvalidId ? name : nil
     }
 
     private static func firstGroup(of match: NSTextCheckingResult, from index: Int, in text: String) -> String? {

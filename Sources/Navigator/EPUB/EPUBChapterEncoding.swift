@@ -13,7 +13,7 @@ import ReadiumShared
 /// So a chapter keeps its bytes and its own declaration, and WebKit decodes it, by the labels and the
 /// error recovery a browser has. Only UTF-16 is converted.
 enum EPUBChapterEncoding {
-    private static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
+    static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
 
     /// `data` as the later steps can edit it and WebKit still reads it.
     ///
@@ -34,7 +34,7 @@ enum EPUBChapterEncoding {
         guard
             !data.starts(with: byteOrderMark),
             String(data: data, encoding: .utf8) != nil,
-            !declaresEncoding(data)
+            declaredEncoding(in: data) == nil
         else {
             return data
         }
