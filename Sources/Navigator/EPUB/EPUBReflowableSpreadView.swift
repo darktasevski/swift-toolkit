@@ -228,7 +228,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return
         }
         let url = viewModel.url(to: spread.first.link)
-        issueMainFrameLoad {
+        issueMainFrameLoad(of: url) {
             webView.load(URLRequest(url: url.url))
         }
     }
@@ -370,12 +370,11 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     expiringAt: stabilityBudget.deadline(.ownCap)
                 ),
                 clock: stabilityBudget.clock
-            ) { [webView] in
-                try await webView.callAsyncJavaScript(
-                    "readium.initAnchorTracking(anchorIds);",
-                    arguments: ["anchorIds": anchorIds],
-                    in: nil,
-                    contentWorld: .page
+            ) { [webView, publicationStylesheetSources] in
+                try await Self.initAnchorTracking(
+                    in: webView,
+                    anchorIds: anchorIds,
+                    stylesheetSources: publicationStylesheetSources
                 )
             }
         } catch is EPUBLocatorCommandWatchdog.Expired {
@@ -432,7 +431,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             let result = try await EPUBLocatorCommandWatchdog.run(
                 until: EPUBLocatorOperationDeadline(expiringAt: deadline),
                 clock: stabilityBudget.clock
-            ) { [webView] in
+            ) { [webView, publicationStylesheetSources] in
                 try await webView.callAsyncJavaScript(
                     """
                     const absoluteDeadline = performance.now() + deadlineMilliseconds;
@@ -441,12 +440,14 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     const cappedWait = new Promise(resolve => {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
+                    // Defined once, in `Scripts/src/stylesheet-settlement.js`.
+                    const stylesheetSettled = link => readium.isStylesheetSettled(link, stylesheetSources);
                     const stabilityWork = async () => {
                         while (beforeDeadline()) {
                             const stylesheetLinks = Array.from(
                                 document.querySelectorAll('link[rel~="stylesheet"]')
                             );
-                            if (stylesheetLinks.every(link => link.sheet !== null)) {
+                            if (stylesheetLinks.every(stylesheetSettled)) {
                                 break;
                             }
                             await nextFrame();
@@ -484,6 +485,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                     """,
                     arguments: [
                         "deadlineMilliseconds": remainingMilliseconds,
+                        "stylesheetSources": Self.stylesheetSourcesArgument(publicationStylesheetSources),
                     ],
                     in: nil,
                     contentWorld: .page

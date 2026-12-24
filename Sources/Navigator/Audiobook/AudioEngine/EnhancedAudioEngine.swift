@@ -106,18 +106,26 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     }
 
     public var currentTime: Double {
-        guard let nodeTime = playerNode.lastRenderTime,
+        // Only while playing: the node's clock runs on past the end of a file, and a node that has
+        // rendered nothing returns a time on which `playerTime(forNodeTime:)` raises an exception.
+        guard isPlaying, let nodeTime = playerNode.lastRenderTime,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime)
         else {
             return lastKnownTime
         }
         let time = Double(playerTime.sampleTime) / playerTime.sampleRate + seekOffset
-        return max(0, time)
+        // The node's clock passes the end while the output's last buffers are still to be heard.
+        return max(0, min(time, duration ?? time))
     }
 
     public var duration: Double? {
         guard let audioFile = currentAudioFile else { return nil }
         return Double(audioFile.length) / audioFile.processingFormat.sampleRate
+    }
+
+    public var isAtEnd: Bool {
+        guard !isPlaying, let audioFile = currentAudioFile else { return false }
+        return startFrame(in: audioFile, at: lastKnownTime) >= audioFile.length
     }
 
     public var volume: Float {
@@ -180,6 +188,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         currentFileURL = nil
         seekOffset = 0
         lastKnownTime = 0
+        isGraphConnected = false
         stopTimeUpdates()
 
         // Ensure FFT is set up (may have been destroyed by stop())
@@ -202,13 +211,13 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
         do {
             let audioFile = try AVAudioFile(forReading: url)
+            guard audioFile.length <= Self.maximumLength else {
+                throw EnhancedAudioEngineError.unsupportedAsset
+            }
             currentAudioFile = audioFile
             currentFileURL = url
             seekOffset = 0
             lastKnownTime = 0
-
-            // Connect nodes for this file's format
-            try connectNodes(for: audioFile)
 
             delegate?.engine(self, didChangeState: .paused)
         } catch {
@@ -219,11 +228,21 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     public func play() {
         guard let audioFile = currentAudioFile else { return }
+        // Before the nodes are connected and the audio engine starts, since either can activate the audio
+        // session by itself.
+        guard !isAtEnd else {
+            finishPlaying()
+            return
+        }
 
         do {
+            connectGraphIfNeeded()
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
+
+            // Before the first read of the node's render time, which waits for the output too.
+            let deadline = ContinuousClock.now + outputWait
 
             // Capture current position before scheduling (uses lastKnownTime when paused)
             let startTime = currentTime
@@ -235,8 +254,14 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             seekOffset = startTime
             lastKnownTime = startTime
 
-            scheduleFile(audioFile, from: startTime)
-            playerNode.play()
+            guard scheduleFile(audioFile, from: startTime) else {
+                finishPlaying()
+                return
+            }
+            guard startPlayerNode(before: deadline) else {
+                stopLostOutput()
+                return
+            }
             isPlaying = true
             startTimeUpdates()
             startLevelMetering()
@@ -256,12 +281,18 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         isPlaying = false
         stopTimeUpdates()
         stopLevelMetering()
+        // The next start opens the current route, rather than one lost during playback or the pause.
+        audioEngine.stop()
         delegate?.engine(self, didChangeState: .paused)
     }
 
     @discardableResult
     public func seek(to time: Double) async -> Bool {
         guard let audioFile = currentAudioFile else { return false }
+
+        // A relative skip can land outside the file, and a negative start frame raises an Objective-C
+        // exception.
+        let time = max(0, min(time, duration ?? time))
 
         let wasPlaying = isPlaying
         if wasPlaying {
@@ -284,10 +315,16 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         lastKnownTime = time
 
         if wasPlaying {
-            scheduleFile(audioFile, from: time)
-            playerNode.play()
-            isPlaying = true
-            delegate?.engine(self, didChangeState: .playing)
+            guard scheduleFile(audioFile, from: time) else {
+                finishPlaying()
+                return true
+            }
+            if startPlayerNode(before: ContinuousClock.now + outputWait) {
+                isPlaying = true
+                delegate?.engine(self, didChangeState: .playing)
+            } else {
+                stopLostOutput()
+            }
         }
 
         return true
@@ -323,7 +360,16 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     // MARK: - Private Properties
 
-    private let audioEngine = AVAudioEngine()
+    /// Internal so a test can stall its output.
+    let audioEngine = AVAudioEngine()
+    /// How long playback waits for the output to render. Internal so a test can shorten it.
+    var outputWait: Duration = .seconds(5)
+    /// The most frames scheduled as one segment, which counts them in 32 bits: 27 hours at 44.1 kHz.
+    /// Internal so a test can shorten it.
+    var segmentFrameLimit = AVAudioFrameCount.max
+    /// The most frames a file can have: 3 years at 44.1 kHz. A file's header can claim any length, and
+    /// `scheduleFile(_:from:)` queues a segment for every `segmentFrameLimit` frames of it.
+    private static let maximumLength: AVAudioFramePosition = 1 << 42
     private let playerNode = AVAudioPlayerNode()
     private let timePitchNode = AVAudioUnitTimePitch()
     private var dynamicsProcessor: AVAudioUnitEffect?
@@ -332,12 +378,16 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     private var currentAudioFile: AVAudioFile?
     private var currentFileURL: URL?
+    /// Whether the nodes are connected in the format of the loaded file.
+    private var isGraphConnected = false
     private var isPlaying = false
-    /// Generation counter to ignore stale completion handlers from previous segments.
-    /// Incremented each time we schedule a new segment.
+    /// Generation counter to ignore stale completion handlers from an earlier schedule.
+    /// Incremented once per `scheduleFile(_:from:)`, whose segments share it.
     private var scheduleGeneration: Int = 0
     private var seekOffset: Double = 0
     private var lastKnownTime: Double = 0
+    /// When the time last moved. A suspending clock, so a Mac that sleeps while playing plays on.
+    private var lastRendered = SuspendingClock.now
     private var baseVolume: Float = 1.0
     private var currentRate: Float = 1.0
 
@@ -509,7 +559,12 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         }
     }
 
-    private func connectNodes(for audioFile: AVAudioFile) throws {
+    /// Connects the nodes in the loaded file's format, for a play and never a load: `mainMixerNode` opens
+    /// the output, which activates the audio session. Internal so a test can add to the graph.
+    func connectGraphIfNeeded() {
+        guard !isGraphConnected, let audioFile = currentAudioFile else { return }
+        isGraphConnected = true
+
         let format = audioFile.processingFormat
 
         // Disconnect existing connections
@@ -533,53 +588,103 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         }
         audioEngine.connect(eqNode, to: mixerNode, format: format)
         audioEngine.connect(mixerNode, to: audioEngine.mainMixerNode, format: format)
-
-        // Prepare the engine
-        audioEngine.prepare()
     }
 
-    private func scheduleFile(_ audioFile: AVAudioFile, from time: Double) {
+    /// Starts the player node once the output renders a cycle, or returns false when it renders none.
+    /// Stands in for `AVAudioPlayerNode.play()`, which raises an uncatchable exception after five seconds
+    /// without a cycle, until iOS 27's throwing `playAudio()` can replace it.
+    private func startPlayerNode(before deadline: ContinuousClock.Instant) -> Bool {
+        let staleTime = playerNode.lastRenderTime?.sampleTime
+        while audioEngine.isRunning, ContinuousClock.now < deadline {
+            if let time = playerNode.lastRenderTime, time.isSampleTimeValid, time.sampleTime != staleTime {
+                playerNode.play(at: time)
+                // An audio engine that the system stopped meanwhile ignores the start.
+                return playerNode.isPlaying
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        return false
+    }
+
+    /// Stops the audio engine, so that the next `play()` starts the hardware again.
+    private func stopLostOutput() {
+        log(.error, "The audio output was lost, playback is paused")
+        audioEngine.stop()
+        isPlaying = false
+        stopTimeUpdates()
+        stopLevelMetering()
+        delegate?.engine(self, didChangeState: .paused)
+    }
+
+    /// Returns false, with nothing scheduled, when `time` leaves nothing to play.
+    private func scheduleFile(_ audioFile: AVAudioFile, from time: Double) -> Bool {
         // Increment generation to invalidate any pending completion handlers
         scheduleGeneration += 1
         let currentGeneration = scheduleGeneration
 
         playerNode.stop()
 
-        let sampleRate = audioFile.processingFormat.sampleRate
-        let startFrame = AVAudioFramePosition(time * sampleRate)
+        let startFrame = startFrame(in: audioFile, at: time)
         let totalFrames = audioFile.length
 
         guard startFrame < totalFrames else {
-            // At or past end of file
-            delegate?.engineDidFinishPlaying(self)
-            return
+            return false
         }
-
-        let framesToPlay = AVAudioFrameCount(totalFrames - startFrame)
 
         // Seek to the start position
         audioFile.framePosition = startFrame
 
-        playerNode.scheduleSegment(
-            audioFile,
-            startingFrame: startFrame,
-            frameCount: framesToPlay,
-            at: nil
-        ) { [weak self] in
+        let reportEnd: @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void = { [weak self] _ in
             Task { @MainActor in
                 self?.handlePlaybackCompletion(generation: currentGeneration)
             }
         }
+
+        // Segments scheduled together play back to back, without a gap.
+        var segmentStart = startFrame
+        while segmentStart < totalFrames {
+            let segmentEnd = min(segmentStart + AVAudioFramePosition(segmentFrameLimit), totalFrames)
+            let isLast = segmentEnd == totalFrames
+            playerNode.scheduleSegment(
+                audioFile,
+                startingFrame: segmentStart,
+                frameCount: AVAudioFrameCount(segmentEnd - segmentStart),
+                at: nil,
+                // The default reports the data as taken, a second or more before the end is heard.
+                completionCallbackType: .dataPlayedBack,
+                completionHandler: isLast ? reportEnd : nil
+            )
+            segmentStart = segmentEnd
+        }
+        return true
+    }
+
+    private func startFrame(in audioFile: AVAudioFile, at time: Double) -> AVAudioFramePosition {
+        // Rounded, since many lengths in seconds convert back to just under their last frame.
+        AVAudioFramePosition((time * audioFile.processingFormat.sampleRate).rounded())
     }
 
     private func handlePlaybackCompletion(generation: Int) {
-        // Ignore stale completion handlers from previous segments
+        // Ignore stale completion handlers from an earlier schedule
         guard generation == scheduleGeneration else { return }
         guard isPlaying else { return }
 
+        // A player that is only stopped reports its segment as done too, wherever it was in it.
+        guard let duration, currentTime > duration - 2 else {
+            stopLostOutput()
+            return
+        }
+
+        finishPlaying()
+    }
+
+    private func finishPlaying() {
         isPlaying = false
+        lastKnownTime = duration ?? lastKnownTime
         stopTimeUpdates()
         stopLevelMetering()
+        audioEngine.stop()
+        delegate?.engine(self, didChangeState: .paused)
         delegate?.engineDidFinishPlaying(self)
     }
 
@@ -739,16 +844,33 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     private func startTimeUpdates() {
         stopTimeUpdates()
+        lastRendered = SuspendingClock.now
         timeUpdateTimer = Timer.scheduledTimer(
             withTimeInterval: timeUpdateInterval,
             repeats: true
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
-                guard self.isPlaying else { return }
-                self.delegate?.engine(self, didUpdateTime: self.currentTime)
+                self.updateTime()
             }
         }
+    }
+
+    /// Keeps the time played, which the node forgets when the system stops the audio engine, as on a
+    /// route change. An output that stopped, or that renders nothing for `outputWait`, ends paused.
+    private func updateTime() {
+        guard isPlaying else { return }
+
+        let time = currentTime
+        if time != lastKnownTime {
+            lastKnownTime = time
+            lastRendered = SuspendingClock.now
+        }
+        guard audioEngine.isRunning, SuspendingClock.now - lastRendered < outputWait else {
+            stopLostOutput()
+            return
+        }
+        delegate?.engine(self, didUpdateTime: time)
     }
 
     private func stopTimeUpdates() {
@@ -764,6 +886,13 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
         let format = mixerNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { return }
+
+        // The tap times a silence by the clock, so one begun before a pause would include the pause.
+        silenceState.withLock { state in
+            if case .maybeSilent = state.detectionState {
+                state.detectionState = .speech
+            }
+        }
 
         mixerNode.installTap(onBus: 0, bufferSize: levelMeteringBufferSize, format: format) { [weak self] buffer, _ in
             guard let self else { return }

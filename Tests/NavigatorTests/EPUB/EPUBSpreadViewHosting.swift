@@ -7,6 +7,7 @@
 @testable import ReadiumNavigator
 import ReadiumShared
 import UIKit
+import WebKit
 import XCTest
 
 /// Builds, hosts and waits for real spread views, for tests that drive a loaded WKWebView.
@@ -17,11 +18,38 @@ enum EPUBSpreadViewHosting {
     /// The resource both factories serve the chapter at.
     nonisolated static let chapterHREF = "chapter.html"
 
+    /// Counts the documents the main frame starts, in `window.name`, which a navigation within the
+    /// publication's origin keeps. Read with `mainFrameDocumentCount(in:)`.
+    static let mainFrameDocumentCounter = WKUserScript(
+        source: "window.name = String((Number(window.name) || 0) + 1);",
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+    )
+
+    static func mainFrameDocumentCount(in spreadView: EPUBSpreadView) async throws -> Int? {
+        try await spreadView.webView.callAsyncJavaScript(
+            "return Number(window.name);",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? Int
+    }
+
     /// A reflowable spread over a one-chapter publication whose `chapter.html` is `html`, framed as
     /// the suites that wait for a load off a window frame theirs: a web view with no size may not load.
-    static func makeReflowableSpreadView(chapter html: String) -> EPUBReflowableSpreadView {
-        let (viewModel, spread) = makeFixture(layout: .reflowable, chapter: html)
-        let spreadView = EPUBReflowableSpreadView(viewModel: viewModel, spread: spread, scripts: [], animatedLoad: false)
+    static func makeReflowableSpreadView(
+        chapter html: String,
+        scripts: [WKUserScript] = [],
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable,
+        blocksOutsideLoads: Bool = true
+    ) -> EPUBReflowableSpreadView {
+        let (viewModel, spread) = makeFixture(
+            layout: .reflowable,
+            chapter: html,
+            networkDeadEnd: networkDeadEnd,
+            blocksOutsideLoads: blocksOutsideLoads
+        )
+        let spreadView = EPUBReflowableSpreadView(viewModel: viewModel, spread: spread, scripts: scripts, animatedLoad: false)
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         return spreadView
     }
@@ -37,7 +65,9 @@ enum EPUBSpreadViewHosting {
 
     private static func makeFixture(
         layout: ReadiumShared.Layout,
-        chapter html: String
+        chapter html: String,
+        networkDeadEnd: EPUBNetworkDeadEnd = .unreachable,
+        blocksOutsideLoads: Bool = true
     ) -> (EPUBNavigatorViewModel, EPUBSpread) {
         let link = Link(href: chapterHREF, mediaType: .html)
         let publication = Publication(
@@ -47,7 +77,13 @@ enum EPUBSpreadViewHosting {
                 at: RelativeURL(path: chapterHREF)!.anyURL
             )
         )
-        let viewModel = EPUBNavigatorViewModel(publication: publication, readingOrder: [link], config: .init())
+        let viewModel = EPUBNavigatorViewModel(
+            publication: publication,
+            readingOrder: [link],
+            config: .init(),
+            networkDeadEnd: networkDeadEnd,
+            blocksOutsideLoads: blocksOutsideLoads
+        )
         return (viewModel, .single(EPUBSingleSpread(resource: EPUBSpreadResource(index: 0, link: link))))
     }
 
@@ -131,6 +167,12 @@ enum EPUBSpreadViewHosting {
         }
     }
 
+    /// Waits until the iframe holds the resource and the wrapper has finished loading it.
+    ///
+    /// The wrapper sets `readium.link` in the resource and posts `spreadLoaded` in one task, 100 ms
+    /// after the iframe loads. Until it has run, hosting the view would deliver that post and hand
+    /// the generation to `spreadDidLoad`, so a test initializing by hand would find it taken.
+    ///
     /// Liveness backstop, not a performance bound — see `waitUntil`. Setup, so
     /// an expiry is an environmental skip for the reasons `waitForDocumentLoad`
     /// documents.
@@ -143,7 +185,7 @@ enum EPUBSpreadViewHosting {
         let deadline = clock.now.advanced(by: .seconds(30))
         while clock.now < deadline {
             let loaded = try await spreadView.webView.callAsyncJavaScript(
-                "const frame = document.querySelector('iframe'); return frame?.contentDocument?.URL.includes(resourceHREF) === true && frame.contentDocument.readyState === 'complete';",
+                "const frame = document.querySelector('iframe'); return frame?.contentDocument?.URL.includes(resourceHREF) === true && frame.contentDocument.readyState === 'complete' && frame.contentWindow.readium?.link !== undefined;",
                 arguments: ["resourceHREF": resourceHREF],
                 in: nil,
                 contentWorld: .page
@@ -252,6 +294,7 @@ final class RecordingSpreadDelegate: @preconcurrency EPUBSpreadViewDelegate {
     var contentInset: UIEdgeInsets = .zero
     private(set) var externalURLs: [URL] = []
     private(set) var internalLinks: [String] = []
+    private(set) var imageURLs: [URL] = []
 
     func spreadView(_ spreadView: EPUBSpreadView, didTapOnExternalURL url: URL) {
         externalURLs.append(url)
@@ -267,7 +310,10 @@ final class RecordingSpreadDelegate: @preconcurrency EPUBSpreadViewDelegate {
 
     func spreadViewDidLoad(_ spreadView: EPUBSpreadView) async {}
     func spreadView(_ spreadView: EPUBSpreadView, didActivateDecoration id: Decoration.Id, inGroup group: DecorationGroup, frame: CGRect?, point: CGPoint?) {}
-    func spreadView(_ spreadView: EPUBSpreadView, didActivateImageAt url: URL, altText: String?, caption: String?, attribution: String?) {}
+    func spreadView(_ spreadView: EPUBSpreadView, didActivateImageAt url: URL, altText: String?, caption: String?, attribution: String?) {
+        imageURLs.append(url)
+    }
+
     func spreadView(_ spreadView: EPUBSpreadView, selectionDidChange text: Locator.Text?, in resource: ReadingOrder.Index?, frame: CGRect, domRange: DOMRange?) {}
     func spreadViewPagesDidChange(_ spreadView: EPUBSpreadView) {}
     func spreadView(_ spreadView: EPUBSpreadView, present viewController: UIViewController) {}

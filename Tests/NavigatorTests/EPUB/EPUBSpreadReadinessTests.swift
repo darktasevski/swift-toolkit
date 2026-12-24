@@ -8,7 +8,7 @@
 import XCTest
 
 @MainActor
-final class EPUBSpreadReadinessTests: XCTestCase {
+final class EPUBSpreadReadinessTests: XCTestCase, MainActorWaiting {
     func testLoadingAdvancesTheRenderGeneration() {
         let readiness = EPUBSpreadReadiness()
 
@@ -940,19 +940,6 @@ final class EPUBSpreadReadinessTests: XCTestCase {
             readiness.state,
             .initializing(generation: generation, activeWriterLeases: 1)
         )
-    }
-
-    private func waitUntil(
-        _ predicate: @MainActor () -> Bool,
-        iterations: Int = 100
-    ) async {
-        for _ in 0 ..< iterations {
-            if predicate() {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Condition did not become true")
     }
 
     private func makeReadyReadiness() throws -> EPUBSpreadReadiness {

@@ -14,12 +14,11 @@ import Testing
 /// engine makes it off the main thread, so a reader that starts read-aloud stays responsive.
 @MainActor
 struct AVTTSEngineVoiceLookupTests {
-    /// The caller is cancelled during the lookup, so the test never reaches the real synthesizer.
     @Test
     func anUtteranceCancelledDuringItsVoiceLookupIsNeverCreated() async {
         let lookup = RecordedLookup(cancelsCaller: true)
         let delegate = RecordingEngineDelegate()
-        let engine = AVTTSEngine(delegate: delegate, lookUpVoice: lookup.run)
+        let engine = AVTTSEngine(delegate: delegate, synthesizer: FinishingSpeechSynthesizer(), lookUpVoice: lookup.run)
         let speaking = Task {
             await engine.speak(
                 TTSUtterance(text: "A sentence.", delay: 0, voiceOrLanguage: .right(Language(code: .bcp47("en-GB")))),
@@ -35,9 +34,24 @@ struct AVTTSEngineVoiceLookupTests {
     }
 
     @Test
+    func anUtteranceSpeaksWithTheVoiceItsLookupFound() async {
+        let voice = AVSpeechSynthesisVoice()
+        let synthesizer = FinishingSpeechSynthesizer()
+        let engine = AVTTSEngine(synthesizer: synthesizer, lookUpVoice: { _ in voice })
+
+        _ = await engine.speak(
+            TTSUtterance(text: "A sentence.", delay: 0, voiceOrLanguage: .right(Language(code: .bcp47("en-GB")))),
+            onSpeakRange: { _ in }
+        )
+
+        #expect(synthesizer.spokenVoices.count == 1)
+        #expect(synthesizer.spokenVoices.first === voice)
+    }
+
+    @Test
     func aSavedVoiceIsLookedUpOffTheMainThread() async {
         let lookup = RecordedLookup(cancelsCaller: false)
-        let engine = AVTTSEngine(delegate: nil, lookUpVoice: lookup.run)
+        let engine = AVTTSEngine(synthesizer: FinishingSpeechSynthesizer(), lookUpVoice: lookup.run)
 
         let voice = await engine.voiceWithIdentifier("test.voice")
 
@@ -81,5 +95,16 @@ private final class RecordingEngineDelegate: AVTTSEngineDelegate {
 
     func avTTSEngine(_: AVTTSEngine, didCreateUtterance _: AVSpeechUtterance) {
         utterances += 1
+    }
+}
+
+/// Speaks nothing, and reports each utterance as started and finished the way the system does.
+private final class FinishingSpeechSynthesizer: AVSpeechSynthesizer {
+    private(set) var spokenVoices: [AVSpeechSynthesisVoice?] = []
+
+    override func speak(_ utterance: AVSpeechUtterance) {
+        spokenVoices.append(utterance.voice)
+        delegate?.speechSynthesizer?(self, didStart: utterance)
+        delegate?.speechSynthesizer?(self, didFinish: utterance)
     }
 }

@@ -36,7 +36,7 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
     public weak var delegate: AVTTSEngineDelegate?
 
     private let debug: Bool = false
-    private let synthesizer = AVSpeechSynthesizer()
+    private let synthesizer: AVSpeechSynthesizer
 
     /// Waits on the speech daemon, so only `findVoice(_:)` calls it.
     let lookUpVoice: VoiceLookup
@@ -45,11 +45,17 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
     public convenience init(
         delegate: AVTTSEngineDelegate? = nil
     ) {
-        self.init(delegate: delegate, lookUpVoice: Self.systemVoice)
+        self.init(delegate: delegate, synthesizer: AVSpeechSynthesizer(), lookUpVoice: Self.systemVoice)
     }
 
-    init(delegate: AVTTSEngineDelegate?, lookUpVoice: @escaping VoiceLookup) {
+    /// Internal so a test can stand in for the system synthesizer and its voices.
+    init(
+        delegate: AVTTSEngineDelegate? = nil,
+        synthesizer: AVSpeechSynthesizer,
+        lookUpVoice: @escaping VoiceLookup
+    ) {
         self.delegate = delegate
+        self.synthesizer = synthesizer
         self.lookUpVoice = lookUpVoice
 
         super.init()
@@ -105,12 +111,20 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
                 on(.play(task))
             }
         } onCancel: {
-            // The nested `Task` class shadows the concurrency type.
-            _Concurrency.Task { @MainActor in
-                task.cancel()
-                on(.stop(task))
+            // Cancelled on the main thread, speech that has started stops before `cancel()` returns:
+            // the caller may deactivate the audio session next, which must not happen while it plays.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { stop(task) }
+            } else {
+                // The nested `Task` class shadows the concurrency type.
+                _Concurrency.Task { @MainActor in stop(task) }
             }
         }
+    }
+
+    private func stop(_ task: Task) {
+        task.cancel()
+        on(.stop(task))
     }
 
     private class Task: Equatable, CustomStringConvertible {

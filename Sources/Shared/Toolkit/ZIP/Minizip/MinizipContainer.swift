@@ -158,7 +158,6 @@ private final class MinizipFile {
     enum MinizipError: Error {
         case status(Int32)
         case noEntryOpened
-        case readFailed
     }
 
     /// Holds an entry's metadata.
@@ -309,7 +308,7 @@ private final class MinizipFile {
 
     /// Consumes the given `length` of data at the current offset in the archive.
     func readFromCurrentOffset(length: UInt64, consumer: Consumer) throws {
-        guard var entry = openedEntry else {
+        guard openedEntry != nil else {
             throw MinizipError.noEntryOpened
         }
         guard length > 0 else {
@@ -318,23 +317,24 @@ private final class MinizipFile {
 
         var totalBytesRead: UInt64 = 0
         defer {
-            entry.offset += totalBytesRead
-            openedEntry = entry
+            openedEntry?.offset += totalBytesRead
         }
 
         while totalBytesRead < length {
             let bytesToRead = min(UInt64(bufferLength), length - totalBytesRead)
             var buffer = [CUnsignedChar](repeating: 0, count: Int(bytesToRead))
-            let bytesRead = UInt64(unzReadCurrentFile(file, &buffer, UInt32(bytesToRead)))
+            let bytesRead = unzReadCurrentFile(file, &buffer, UInt32(bytesToRead))
+            guard bytesRead >= 0 else {
+                // The position of Minizip in the entry is unknown after a
+                // failure, so the next read opens it again.
+                try? closeEntry()
+                throw MinizipError.status(bytesRead)
+            }
             if bytesRead == 0 {
                 break
             }
-            if bytesRead > 0 {
-                totalBytesRead += bytesRead
-                consumer(buffer, bytesRead)
-            } else {
-                throw MinizipError.readFailed
-            }
+            totalBytesRead += UInt64(bytesRead)
+            consumer(buffer, UInt64(bytesRead))
         }
     }
 

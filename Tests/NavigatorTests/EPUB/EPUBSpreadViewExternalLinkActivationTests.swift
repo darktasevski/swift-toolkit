@@ -12,7 +12,7 @@ import XCTest
 /// message, because the page script cancels the click before WebKit can connect to the host. The
 /// message body carries the link's absolute URL, as the page's `URL` parser serialized it.
 @MainActor
-final class EPUBSpreadViewExternalLinkActivationTests: XCTestCase {
+final class EPUBSpreadViewExternalLinkActivationTests: EPUBSpreadViewTestCase {
     private var logger: CapturingLogger!
     private var priorLogger: LoggerType?
     private var priorMinimumSeverityLevel: SeverityLevel?

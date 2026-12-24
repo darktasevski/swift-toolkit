@@ -259,6 +259,7 @@ final class EPUBPageWorldLogTests: XCTestCase {
             .malformedLinkActivationBody: .warning,
             .invalidScrollProgression: .warning,
             .positionsLoadFailed: .error,
+            .outsideLoadBlockFailed: .error,
             .internalLinkUnavailable: .warning,
             .noteFragmentUnavailable: .warning,
             .noteResourceUnavailable: .warning,

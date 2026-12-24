@@ -9,7 +9,7 @@ import ReadiumShared
 import XCTest
 
 @MainActor
-final class PaginationViewCurrentPageTests: XCTestCase {
+final class PaginationViewCurrentPageTests: XCTestCase, MainActorWaiting {
     func testNativePaginationDragAdmitsBeforeChangingPages() throws {
         let pagination = makePaginationView()
         let delegate = TestPaginationDelegate(pages: [:])
@@ -1205,19 +1205,6 @@ final class PaginationViewCurrentPageTests: XCTestCase {
             preloadNextPositionCount: preloadPositionCount,
             isScrollEnabled: true
         )
-    }
-
-    private func waitUntil(
-        _ predicate: @MainActor () -> Bool,
-        iterations: Int = 100
-    ) async {
-        for _ in 0 ..< iterations {
-            if predicate() {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Condition did not become true")
     }
 }
 

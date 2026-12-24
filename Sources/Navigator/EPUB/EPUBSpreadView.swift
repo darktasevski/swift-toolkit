@@ -93,7 +93,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     let imageMenuBridge = EPUBImageMenuBridge()
     let publicationMenu = EPUBPublicationMenu()
 
-    private var lastClick: ClickEvent?
+    /// Read by `EPUBSpreadView+NavigationAdmission.swift`, which hands it over with an internal link.
+    private(set) var lastClick: ClickEvent?
 
     /// If YES, the content will be faded in once loaded.
     let animatedLoad: Bool
@@ -118,13 +119,14 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         let generation: EPUBSpreadReadiness.Generation
     }
 
-    private struct IssuingMainFrameNavigation {
-        let generation: EPUBSpreadReadiness.Generation
-        var provisionalNavigation: WKNavigation?
-    }
-
     private var currentMainFrameNavigation: MainFrameNavigationRecord?
-    private var issuingMainFrameNavigation: IssuingMainFrameNavigation?
+    /// The URL of the main-frame load this spread issued, until that load's navigation starts. The
+    /// policy admits no other main-frame navigation but a link activation.
+    private var issuedMainFrameLoad: AnyURL?
+
+    /// False when this spread's web view should block outside loads and was built without the
+    /// rules that do. It then loads nothing.
+    private let mayLoadPages: Bool
 
     var isCommandReady: Bool {
         readiness.isCommandReady
@@ -151,6 +153,12 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         self.stabilityBudget = stabilityBudget
 
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = viewModel.websiteDataStore
+        let outsideLoadBlock = viewModel.blocksOutsideLoads ? EPUBOutsideLoadBlock.ruleList : nil
+        if let outsideLoadBlock {
+            config.userContentController.add(outsideLoadBlock)
+        }
+        mayLoadPages = outsideLoadBlock != nil || !viewModel.blocksOutsideLoads
         config.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
         config.mediaTypesRequiringUserActionForPlayback = .all
 
@@ -305,31 +313,23 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     /// Told of the location transport's outcomes.
     func locationTransportDidReport(_ event: EPUBLocationTransportEvent) {}
 
-    /// Starts the generation before issuing an owned main-frame load. WebKit's
-    /// provisional-navigation callback then validates and associates the
-    /// returned navigation identity without advancing the generation again.
+    /// Starts the generation before issuing an owned main-frame load of `url`, and records the
+    /// navigation WebKit returns as that generation's. The navigation policy admits no other
+    /// main-frame load, so no other navigation starts a generation.
     @discardableResult
     func issueMainFrameLoad(
+        of url: AnyURL,
         _ operation: () -> WKNavigation?
     ) -> WKNavigation? {
         let generation = beginMainFrameLoading()
-        issuingMainFrameNavigation = IssuingMainFrameNavigation(
-            generation: generation,
-            provisionalNavigation: nil
-        )
+        issuedMainFrameLoad = url
 
-        let navigation = operation()
-        let provisionalNavigation = issuingMainFrameNavigation?.provisionalNavigation
-        issuingMainFrameNavigation = nil
-
-        guard
-            let navigation,
-            provisionalNavigation == nil || provisionalNavigation === navigation
-        else {
+        guard mayLoadPages, let navigation = operation() else {
+            issuedMainFrameLoad = nil
             if readiness.fail(ifCurrent: generation) {
                 locatorCommandBridge.invalidateDocument()
             }
-            return navigation
+            return nil
         }
 
         registerMainFrameNavigation(navigation, generation: generation)
@@ -985,13 +985,18 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     // MARK: - Image Activation
 
     /// Called by the JavaScript layer when the user taps on a zoomable image.
-    private func didActivateImage(_ body: Any) {
+    func didActivateImage(_ body: Any) {
         guard
             let data = body as? [String: Any],
             let srcString = data["src"] as? String,
             let url = URL(string: srcString)
         else {
             EPUBPageWorldLog.report(.malformedImageActivationBody, withholding: body)
+            return
+        }
+        // An outside image is refused, but its box can still be tapped. The host reads the URL it
+        // is handed, so it is handed only one of the publication's own.
+        guard viewModel.publicationBaseURL.relativize(url) != nil else {
             return
         }
 
@@ -1042,37 +1047,6 @@ extension EPUBSpreadView: WKScriptMessageHandler {
 }
 
 extension EPUBSpreadView: WKNavigationDelegate {
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard let navigation else { return }
-
-        if let record = currentMainFrameNavigation,
-           record.navigation === navigation
-        {
-            guard
-                record.generation == readiness.generation
-            else {
-                return
-            }
-            return
-        }
-
-        if var issuingMainFrameNavigation {
-            guard issuingMainFrameNavigation.generation == readiness.generation else {
-                return
-            }
-            issuingMainFrameNavigation.provisionalNavigation = navigation
-            self.issuingMainFrameNavigation = issuingMainFrameNavigation
-            registerMainFrameNavigation(
-                navigation,
-                generation: issuingMainFrameNavigation.generation
-            )
-            return
-        }
-
-        let generation = beginMainFrameLoading()
-        registerMainFrameNavigation(navigation, generation: generation)
-    }
-
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard let generation = currentMainFrameGeneration(for: navigation) else {
             return
@@ -1097,6 +1071,16 @@ extension EPUBSpreadView: WKNavigationDelegate {
         EPUBPageWorldLog.report(.provisionalWebNavigationFailed, withholding: error)
     }
 
+    /// The current generation's load has started, so a later main-frame load of the same URL is a
+    /// reload or a refresh the book asked for, not the spread's. A load the spread superseded can
+    /// be asked about after the one that replaced it, so its admission leaves the URL admitted.
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard currentMainFrameGeneration(for: navigation) != nil else {
+            return
+        }
+        issuedMainFrameLoad = nil
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard currentMainFrameGeneration(for: navigation) != nil else {
             return
@@ -1105,22 +1089,23 @@ extension EPUBSpreadView: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        var policy: WKNavigationActionPolicy = .allow
+        decisionHandler(navigationPolicy(
+            for: navigationAction.request.url,
+            navigationType: navigationAction.navigationType,
+            // No target frame means a new window, which is judged as the main frame is.
+            isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true
+        ))
+    }
 
-        if navigationAction.navigationType == .linkActivated {
-            if let url = navigationAction.request.url {
-                // Check if url is internal or external
-                if let relativeURL = viewModel.publicationBaseURL.relativize(url) {
-                    delegate?.spreadView(self, didTapOnInternalLink: relativeURL.string, clickEvent: lastClick)
-                } else {
-                    delegate?.spreadView(self, didTapOnExternalURL: url)
-                }
-
-                policy = .cancel
-            }
-        }
-
-        decisionHandler(policy)
+    /// What the spread does with a navigation of `url`, given the load it issued.
+    func navigationPolicy(for url: URL?, navigationType: WKNavigationType, isMainFrame: Bool) -> WKNavigationActionPolicy {
+        navigationPolicy(for: Self.navigationAdmission(
+            for: url,
+            navigationType: navigationType,
+            isMainFrame: isMainFrame,
+            issuedMainFrameLoad: issuedMainFrameLoad,
+            publicationBaseURL: viewModel.publicationBaseURL
+        ))
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
