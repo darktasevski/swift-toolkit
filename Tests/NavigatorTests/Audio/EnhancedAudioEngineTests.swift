@@ -321,7 +321,16 @@ final class EnhancedAudioEngineTests: XCTestCase {
         fixture.engine.play()
 
         try await fixture.assertPlays(from: 0)
+        // The tap reports in whole buffers, behind the player's clock.
+        try await fixture.waitUntil { !heard.steps.isEmpty }
         XCTAssertEqual(heard.steps, [16])
+    }
+
+    func testAFileThatClaimsAnImplausibleLengthDoesNotLoad() async throws {
+        do {
+            _ = try await EngineFixture { try EngineFixture.writeStep(claimedFrames: (1 << 42) + 1, to: $0) }
+            XCTFail("The file was loaded")
+        } catch EnhancedAudioEngineError.audioFileLoadFailed {}
     }
 
     func testSegmentsPlayBackToBackAndFinishOnce() async throws {
@@ -338,6 +347,43 @@ final class EnhancedAudioEngineTests: XCTestCase {
 
         XCTAssertEqual(fixture.finishes, 1)
         XCTAssertEqual(heard.steps, Array(3 ... 16))
+    }
+
+    func testASeekWhileSegmentsAreQueuedPlaysOnlyFromTheNewTime() async throws {
+        let fixture = try await EngineFixture { try EngineFixture.writeSteps(16, to: $0) }
+        fixture.engine.segmentFrameLimit = 24255
+        let heard = HeardSteps()
+        try heard.listen(to: fixture.player)
+        fixture.engine.play()
+        // In the second segment, with two more queued.
+        try await fixture.waitUntil { fixture.engine.currentTime > 1.3 }
+
+        await fixture.engine.seek(to: 0.5)
+        try await fixture.waitUntil { fixture.engine.state == .paused }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        XCTAssertEqual(fixture.finishes, 1)
+        let steps = heard.stepsWithoutGaps
+        // The seek comes at step 6, or a little later on a slow host, but never at the end.
+        let lastBeforeSeek = min(max(steps.count - 14, 1), 10)
+        XCTAssertEqual(steps, Array(1 ... lastBeforeSeek) + Array(3 ... 16))
+    }
+
+    func testAResumeWhileSegmentsAreQueuedPlaysTheRestOnce() async throws {
+        let fixture = try await EngineFixture { try EngineFixture.writeSteps(16, to: $0) }
+        fixture.engine.segmentFrameLimit = 24255
+        let heard = HeardSteps()
+        try heard.listen(to: fixture.player)
+        fixture.engine.play()
+        try await fixture.waitUntil { fixture.engine.currentTime > 1.3 }
+
+        fixture.engine.pause()
+        fixture.engine.play()
+        try await fixture.waitUntil { fixture.engine.state == .paused }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        XCTAssertEqual(fixture.finishes, 1)
+        XCTAssertEqual(heard.stepsWithoutGaps, Array(1 ... 16))
     }
 
     func testAPlayerStoppedBeforeTheLastSegmentEndsPaused() async throws {
@@ -470,9 +516,18 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
     }
 
-    /// Writes 8-bit mono PCM: a second at step 16, then silence that is a hole in the file, so that hours
-    /// of it take no disk space.
+    /// Writes a second at step 16, then silence that is a hole in the file, so that hours of it take no
+    /// disk space.
     static func writeStepAndHole(frames: Int64, to url: URL) throws {
+        try writeStep(claimedFrames: frames, to: url)
+        let file = try FileHandle(forWritingTo: url)
+        let written = try file.seekToEnd()
+        try file.truncate(atOffset: written + UInt64(frames - 44100))
+        try file.close()
+    }
+
+    /// Writes a second of 8-bit mono PCM at step 16, in a file whose header claims `claimedFrames`.
+    static func writeStep(claimedFrames: Int64, to url: URL) throws {
         func bytes(_ value: some FixedWidthInteger) -> Data {
             withUnsafeBytes(of: value.bigEndian) { Data($0) }
         }
@@ -484,13 +539,9 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
             header += bytes(value)
         }
         // The chunk's size counts its four-byte edit count.
-        header += Data("data".utf8) + bytes(frames + 4) + bytes(UInt32(0))
+        header += Data("data".utf8) + bytes(claimedFrames + 4) + bytes(UInt32(0))
         // Half of full scale in 8 bits, which is step 16.
         try (header + Data(repeating: 64, count: 44100)).write(to: url)
-
-        let file = try FileHandle(forWritingTo: url)
-        try file.truncate(atOffset: UInt64(header.count) + UInt64(frames))
-        try file.close()
     }
 
     func engine(_ engine: any AudioPlaybackEngine, didUpdateTime time: Double) {}
@@ -532,6 +583,15 @@ private final class HeardSteps: Sendable {
     /// Without the silence before the first step and after the last. A gap between steps reads as 0.
     var steps: [Int] {
         Array(heard.withLock { $0 }.trimmingPrefix { $0 == 0 }.reversed().trimmingPrefix { $0 == 0 }.reversed())
+    }
+
+    /// A pause or a seek can leave a gap, which is no defect there.
+    var stepsWithoutGaps: [Int] {
+        steps.filter { $0 != 0 }.reduce(into: []) { result, step in
+            if step != result.last {
+                result.append(step)
+            }
+        }
     }
 
     nonisolated func listen(to player: AVAudioPlayerNode) {

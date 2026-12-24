@@ -210,6 +210,9 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
         do {
             let audioFile = try AVAudioFile(forReading: url)
+            guard audioFile.length <= Self.maximumLength else {
+                throw EnhancedAudioEngineError.unsupportedAsset
+            }
             currentAudioFile = audioFile
             currentFileURL = url
             seekOffset = 0
@@ -364,6 +367,9 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     /// The most frames scheduled as one segment, which counts them in 32 bits: 27 hours at 44.1 kHz.
     /// Internal so a test can shorten it.
     var segmentFrameLimit = AVAudioFrameCount.max
+    /// The most frames a file can have: 3 years at 44.1 kHz. A file's header can claim any length, and
+    /// `scheduleFile(_:from:)` queues a segment for every `segmentFrameLimit` frames of it.
+    private static let maximumLength: AVAudioFramePosition = 1 << 42
     private let playerNode = AVAudioPlayerNode()
     private let timePitchNode = AVAudioUnitTimePitch()
     private var dynamicsProcessor: AVAudioUnitEffect?
@@ -373,8 +379,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     private var currentAudioFile: AVAudioFile?
     private var currentFileURL: URL?
     private var isPlaying = false
-    /// Generation counter to ignore stale completion handlers from previous segments.
-    /// Incremented each time we schedule a new segment.
+    /// Generation counter to ignore stale completion handlers from an earlier schedule.
+    /// Incremented once per `scheduleFile(_:from:)`, whose segments share it.
     private var scheduleGeneration: Int = 0
     private var seekOffset: Double = 0
     private var lastKnownTime: Double = 0
@@ -655,7 +661,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     }
 
     private func handlePlaybackCompletion(generation: Int) {
-        // Ignore stale completion handlers from previous segments
+        // Ignore stale completion handlers from an earlier schedule
         guard generation == scheduleGeneration else { return }
         guard isPlaying else { return }
 
