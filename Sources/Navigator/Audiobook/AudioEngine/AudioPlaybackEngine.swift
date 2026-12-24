@@ -114,8 +114,9 @@ public protocol AudioPlaybackEngine: AnyObject {
     /// Duration of the current item in seconds, if known.
     var duration: Double? { get }
 
-    /// Whether playback is stopped with nothing left to play in the current item, so that `play()`
-    /// would only report the item finished. `AudioNavigator` starts no audio session for such a play.
+    /// Whether the engine is not playing and has nothing left to play in the current item, so that
+    /// `play()` would only report the item finished. `AudioNavigator` starts no audio session for such
+    /// a play.
     ///
     /// Return true only if `play()` then reports the finish without starting any audio, which would
     /// interrupt other apps. Default is false.
