@@ -283,16 +283,18 @@ struct AudioNavigatorStartTests {
             #expect(fixture.engine.playCount == 1)
         }
 
-        /// A jump that fails to load owes nothing once it returns, so the toggle starts again.
+        /// A jump that fails to load owes nothing once it returns, so the toggle starts again. That start
+        /// loads the resource the jump was for.
         @Test func startsAgainAfterAJumpFailsToLoad() async throws {
             let fixture = try await StartFixture.playing(resources: 2)
-            fixture.engine.failsLoads = true
+            fixture.engine.failsNextLoad = true
 
             let landed = await fixture.navigator.go(to: fixture.link(1))
             try #require(!landed)
             fixture.navigator.playPause()
 
             try await waitUntil { fixture.engine.playCount == 2 }
+            #expect(fixture.navigator.playbackInfo.resourceIndex == 1)
         }
 
         @Test func startsAgainAfterAStartRanToItsEnd() async throws {
@@ -319,7 +321,7 @@ struct AudioNavigatorStartTests {
 
         @Test func startsAgainAfterTheNextResourceFailsToLoad() async throws {
             let fixture = try await StartFixture.playing(resources: 2)
-            fixture.engine.failsLoads = true
+            fixture.engine.failsNextLoad = true
 
             fixture.engine.finish()
             try await waitUntil { fixture.engine.loadCount == 2 }
@@ -327,6 +329,7 @@ struct AudioNavigatorStartTests {
             fixture.navigator.playPause()
 
             try await waitUntil { fixture.engine.playCount == 2 }
+            #expect(fixture.navigator.playbackInfo.resourceIndex == 1)
         }
     }
 
@@ -435,20 +438,24 @@ struct AudioNavigatorStartTests {
             #expect(fixture.engine.playCount == 2)
         }
 
-        /// A joined `play()` is the user's own start, so it plays even when the jump fails to load.
+        /// A joined `play()` is the user's own start, so it loads the resource again when the jump fails
+        /// to, and plays it.
         @Test func aJoinedPlayPlaysEvenIfTheJumpFails() async throws {
             let fixture = try await StartFixture.playing(resources: 2)
             fixture.engine.holdsLoads = true
 
             async let jump = fixture.navigator.go(to: fixture.link(1))
             try await waitUntil { fixture.engine.loadCount == 2 }
-            fixture.engine.failsLoads = true
+            fixture.engine.failsNextLoad = true
             fixture.navigator.play()
+            // Only the jump's load is held, not the one the joined play makes.
+            fixture.engine.holdsLoads = false
             fixture.engine.releaseLoad()
             let landed = await jump
             try #require(!landed)
 
             try await waitUntil { fixture.engine.playCount == 2 }
+            #expect(fixture.navigator.playbackInfo.resourceIndex == 1)
         }
 
         /// `restartsOnceTheLastSeekLands` is the positive control: its seeks, all landed, restart
@@ -460,9 +467,11 @@ struct AudioNavigatorStartTests {
 
             async let seek: Void = fixture.navigator.seek(to: 10)
             try await waitUntil { fixture.engine.seekCount == seeks + 1 }
-            fixture.engine.failsLoads = true
+            fixture.engine.failsNextLoad = true
             let landed = await fixture.navigator.go(to: fixture.link(1))
             try #require(!landed)
+            // Only the first seek is held, so a restart owed by mistake would play.
+            fixture.engine.holdsSeeks = false
             fixture.engine.releaseSeek()
             await seek
             try await Task.sleep(nanoseconds: boundedWait)
@@ -494,6 +503,37 @@ struct AudioNavigatorStartTests {
             await fixture.navigator.seek(to: 10)
 
             try await waitUntil { fixture.engine.playCount == 2 }
+        }
+
+        /// A load that fails has dropped the resource loaded before it, so a jump back loads that one
+        /// again.
+        @Test func backAfterALoadThatFailedLoadsTheResourceAgain() async throws {
+            let fixture = try await StartFixture.playing(resources: 2)
+            fixture.engine.failsNextLoad = true
+            _ = await fixture.navigator.go(to: fixture.link(1))
+            try #require(fixture.engine.state == .stopped)
+
+            let landed = await fixture.navigator.go(to: fixture.link(0))
+
+            #expect(landed)
+            #expect(fixture.engine.state == .paused)
+        }
+    }
+
+    @MainActor
+    struct Preload {
+        /// The first preload aims at the resource the navigator opens at, and so does the one after it
+        /// fails.
+        @Test func afterALoadThatFailedLoadsTheOpeningResource() async throws {
+            let fixture = StartFixture(resources: 2, opensAt: 1)
+            fixture.engine.failsNextLoad = true
+            await fixture.navigator.preload()
+            try #require(fixture.engine.state == .stopped)
+
+            await fixture.navigator.preload()
+
+            #expect(fixture.engine.state == .paused)
+            #expect(fixture.navigator.playbackInfo.resourceIndex == 1)
         }
     }
 
@@ -566,7 +606,7 @@ private final class StartFixture {
     let delegate = StartDelegate()
     let navigator: AudioNavigator
 
-    init(resources: Int = 1) {
+    init(resources: Int = 1, opensAt openingIndex: Int? = nil) {
         engine = StartRecordingEngine(events: events)
         audioSession = StartRecordingAudioSession(events: events)
         let readingOrder = (0 ..< resources).map {
@@ -578,6 +618,9 @@ private final class StartFixture {
         let engine = engine
         navigator = AudioNavigator(
             publication: publication,
+            initialLocation: openingIndex.map {
+                Locator(href: readingOrder[$0].url(), mediaType: .mp3)
+            },
             config: AudioNavigator.Configuration(engineFactory: { engine }),
             audioSession: audioSession
         )
@@ -714,8 +757,8 @@ private final class StartRecordingEngine: AudioPlaybackEngine {
     private(set) var loadCount = 0
     /// When set, each load waits for `releaseLoad()`.
     var holdsLoads = false
-    /// When set, each load throws, once released if it is held.
-    var failsLoads = false
+    /// When set, the next load to end throws, once released if it is held.
+    var failsNextLoad = false
     private(set) var seekCount = 0
     /// When set, each seek waits for `releaseSeek()`.
     var holdsSeeks = false
@@ -728,7 +771,10 @@ private final class StartRecordingEngine: AudioPlaybackEngine {
         if holdsLoads {
             await loadHold.wait()
         }
-        if failsLoads {
+        if failsNextLoad {
+            failsNextLoad = false
+            // As `EnhancedAudioEngine` does, a load that fails leaves nothing loaded.
+            state = .stopped
             throw StartRecordingEngineError.loadFailed
         }
         state = .paused

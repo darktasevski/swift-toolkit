@@ -36,13 +36,19 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
     public weak var delegate: AVTTSEngineDelegate?
 
     private let debug: Bool = false
-    private let synthesizer = AVSpeechSynthesizer()
+    private let synthesizer: AVSpeechSynthesizer
 
     /// Creates a new `AVTTSEngine` instance.
-    public init(
+    public convenience init(
         delegate: AVTTSEngineDelegate? = nil
     ) {
+        self.init(delegate: delegate, synthesizer: AVSpeechSynthesizer())
+    }
+
+    /// Internal so a test can stand in for the system synthesizer.
+    init(delegate: AVTTSEngineDelegate? = nil, synthesizer: AVSpeechSynthesizer) {
         self.delegate = delegate
+        self.synthesizer = synthesizer
 
         super.init()
         synthesizer.delegate = self
@@ -91,12 +97,20 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
                 on(.play(task))
             }
         } onCancel: {
-            // The nested `Task` class shadows the concurrency type.
-            _Concurrency.Task { @MainActor in
-                task.cancel()
-                on(.stop(task))
+            // Cancelled on the main thread, speech that has started stops before `cancel()` returns:
+            // the caller may deactivate the audio session next, which must not happen while it plays.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { stop(task) }
+            } else {
+                // The nested `Task` class shadows the concurrency type.
+                _Concurrency.Task { @MainActor in stop(task) }
             }
         }
+    }
+
+    private func stop(_ task: Task) {
+        task.cancel()
+        on(.stop(task))
     }
 
     private class Task: Equatable, CustomStringConvertible {
