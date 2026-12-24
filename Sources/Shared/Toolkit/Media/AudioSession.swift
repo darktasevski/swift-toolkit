@@ -33,8 +33,9 @@ public protocol AudioSessionManaging {
     /// one.
     @MainActor func end(for user: AudioSessionUser)
 
-    /// Indicates whether the `user` is playing.
-    func user(_ user: AudioSessionUser, didChangePlaying isPlaying: Bool)
+    /// Indicates whether the `user` is playing. The session has acted on it by the time it returns,
+    /// so a report never reaches a session that a later start turned on.
+    @MainActor func user(_ user: AudioSessionUser, didChangePlaying isPlaying: Bool)
 }
 
 /// Manages an activated `AVAudioSession`.
@@ -126,13 +127,7 @@ public final class AudioSession: AudioSessionManaging, Loggable {
     /// Internal so a test can stand in for the background.
     var isApplicationActive: () -> Bool = { UIApplication.shared.applicationState == .active }
 
-    public nonisolated func user(_ user: AudioSessionUser, didChangePlaying isPlaying: Bool) {
-        Task {
-            await self.user(user, didChangePlaying: isPlaying)
-        }
-    }
-
-    private func user(_ user: AudioSessionUser, didChangePlaying isPlaying: Bool) async {
+    public func user(_ user: AudioSessionUser, didChangePlaying isPlaying: Bool) {
         let id = ObjectIdentifier(user)
         // An unchanged value counts too: a start that fails reports not playing to a session that never
         // heard it play, but that it turned on.

@@ -189,7 +189,7 @@ struct AudioSessionTests {
 
     /// The session turns on before its user plays, so a start that fails reports paused to a session
     /// that never heard it play. Kept on, it would hold other apps' audio interrupted.
-    @Test func aStartThatFailsInTheBackgroundEndsTheSession() async throws {
+    @Test func aStartThatFailsInTheBackgroundEndsTheSession() throws {
         let session = AudioSession()
         session.isApplicationActive = { false }
         let user = SessionUser()
@@ -199,10 +199,10 @@ struct AudioSessionTests {
 
         session.user(user, didChangePlaying: false)
 
-        try await waitUntil { !session.isSessionStarted }
+        #expect(!session.isSessionStarted)
     }
 
-    @Test func aStartThatFailsWhileActiveKeepsTheSession() async throws {
+    @Test func aStartThatFailsWhileActiveKeepsTheSession() {
         let session = AudioSession()
         session.isApplicationActive = { true }
         let user = SessionUser()
@@ -210,9 +210,25 @@ struct AudioSessionTests {
         session.start(with: user, isPlaying: false)
 
         session.user(user, didChangePlaying: false)
-        try await Task.sleep(nanoseconds: 300_000_000)
 
         #expect(session.isSessionStarted)
+    }
+
+    /// A start that fails in the background, then a retry on the same main-actor turn: the failure's
+    /// report must not end the session the retry turned on. The wait gives a late report time to land.
+    @Test func aReportFromAFailedStartLeavesTheNextStartActive() async throws {
+        let session = AudioSession()
+        session.isApplicationActive = { false }
+        let user = SessionUser()
+        defer { session.end(for: user) }
+        session.start(with: user, isPlaying: false)
+        session.user(user, didChangePlaying: false)
+
+        session.start(with: user, isPlaying: false)
+
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(session.isSessionStarted)
+        #expect(session.activations == 2, "the report ended the first start's session, before the retry")
     }
 }
 
