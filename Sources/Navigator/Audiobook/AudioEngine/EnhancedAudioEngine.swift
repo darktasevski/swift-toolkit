@@ -114,7 +114,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             return lastKnownTime
         }
         let time = Double(playerTime.sampleTime) / playerTime.sampleRate + seekOffset
-        return max(0, time)
+        // The node's clock passes the end while the output's last buffers are still to be heard.
+        return max(0, min(time, duration ?? time))
     }
 
     public var duration: Double? {
@@ -601,7 +602,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         playerNode.stop()
 
         let sampleRate = audioFile.processingFormat.sampleRate
-        let startFrame = AVAudioFramePosition(time * sampleRate)
+        // Rounded, since many lengths in seconds convert back to just under their last frame.
+        let startFrame = AVAudioFramePosition((time * sampleRate).rounded())
         let totalFrames = audioFile.length
 
         guard startFrame < totalFrames else {
@@ -617,8 +619,10 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             audioFile,
             startingFrame: startFrame,
             frameCount: framesToPlay,
-            at: nil
-        ) { [weak self] in
+            at: nil,
+            // The default reports the data as taken, a second or more before the end is heard.
+            completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
             Task { @MainActor in
                 self?.handlePlaybackCompletion(generation: currentGeneration)
             }
@@ -631,6 +635,12 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         guard generation == scheduleGeneration else { return }
         guard isPlaying else { return }
 
+        // A player that is only stopped reports its segment as done too, wherever it was in it.
+        guard let duration, currentTime > duration - 2 else {
+            stopLostOutput()
+            return
+        }
+
         finishPlaying()
     }
 
@@ -639,6 +649,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         lastKnownTime = duration ?? lastKnownTime
         stopTimeUpdates()
         stopLevelMetering()
+        audioEngine.stop()
+        delegate?.engine(self, didChangeState: .paused)
         delegate?.engineDidFinishPlaying(self)
     }
 

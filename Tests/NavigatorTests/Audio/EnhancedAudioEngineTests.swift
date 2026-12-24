@@ -189,20 +189,46 @@ final class EnhancedAudioEngineTests: XCTestCase {
     }
 
     func testASkipBackAfterTheEndPlaysFromThere() async throws {
-        let fixture = try await EngineFixture(seconds: 2)
+        let fixture = try await EngineFixture(seconds: 4)
         fixture.engine.play()
-        try await fixture.waitUntil { fixture.finishes == 1 }
+        let start = ContinuousClock.now
+        var latestTime = 0.0
+        try await fixture.waitUntil {
+            latestTime = max(latestTime, fixture.engine.currentTime)
+            return fixture.finishes == 1
+        }
+        // Heard to its end, and not only handed over to be played.
+        XCTAssertGreaterThan(ContinuousClock.now - start, .milliseconds(3500))
+        XCTAssertLessThanOrEqual(latestTime, 4)
         try await Task.sleep(nanoseconds: 1_000_000_000)
 
-        XCTAssertEqual(fixture.engine.currentTime, 2, accuracy: 0.1)
+        XCTAssertEqual(fixture.engine.currentTime, 4, accuracy: 0.01)
+        XCTAssertEqual(fixture.states, [.paused, .playing, .paused])
+        XCTAssertFalse(fixture.engine.audioEngine.isRunning)
 
         await fixture.engine.seek(to: 0.5)
         XCTAssertEqual(fixture.engine.currentTime, 0.5, accuracy: 0.01)
         fixture.engine.play()
 
         XCTAssertEqual(fixture.engine.state, .playing)
-        XCTAssertLessThan(fixture.engine.currentTime, 1)
         XCTAssertEqual(fixture.finishes, 1)
+        try await fixture.assertPlays(from: 0.5)
+    }
+
+    /// A stopped player reports its segment as done, wherever it was in it.
+    func testAPlayerStoppedBeforeTheEndDoesNotFinishTheFile() async throws {
+        let fixture = try await EngineFixture.playing()
+        await fixture.engine.seek(to: 10)
+        try await fixture.assertPlays(from: 10)
+        let player = try XCTUnwrap(fixture.engine.audioEngine.attachedNodes.lazy.compactMap { $0 as? AVAudioPlayerNode }.first)
+
+        player.stop()
+        // Sooner than a stalled output is given up on.
+        try await fixture.waitUntil(within: .seconds(3)) { fixture.engine.state == .paused }
+
+        XCTAssertEqual(fixture.finishes, 0)
+        XCTAssertEqual(fixture.engine.currentTime, 10, accuracy: 2)
+        XCTAssertEqual(fixture.states.last, .paused)
     }
 
     func testASkipPastTheEndFinishesThere() async throws {
@@ -218,13 +244,14 @@ final class EnhancedAudioEngineTests: XCTestCase {
         XCTAssertEqual(fixture.finishes, 1)
         XCTAssertEqual(fixture.engine.state, .paused)
         XCTAssertEqual(fixture.engine.currentTime, 3, accuracy: 0.01)
+        XCTAssertFalse(fixture.engine.audioEngine.isRunning)
 
         await fixture.engine.seek(to: 0.5)
         fixture.engine.play()
 
         XCTAssertEqual(fixture.engine.state, .playing)
-        XCTAssertLessThan(fixture.engine.currentTime, 1)
         XCTAssertEqual(fixture.finishes, 1)
+        try await fixture.assertPlays(from: 0.5)
     }
 
     func testASeekWhilePlayingPastTheEndFinishesThere() async throws {
@@ -235,10 +262,26 @@ final class EnhancedAudioEngineTests: XCTestCase {
         XCTAssertEqual(fixture.finishes, 1)
         XCTAssertEqual(fixture.engine.state, .paused)
         XCTAssertEqual(fixture.engine.currentTime, 30, accuracy: 0.01)
+        XCTAssertEqual(fixture.states, [.paused, .playing, .paused])
+        XCTAssertFalse(fixture.engine.audioEngine.isRunning)
+    }
+
+    /// 793,804 frames is a length whose duration in seconds converts back to one frame less.
+    func testASkipPastTheEndPlaysNoLeftoverFrame() async throws {
+        let fixture = try await EngineFixture(seconds: 793_804 / 22050)
+        let duration = try XCTUnwrap(fixture.engine.duration)
+        XCTAssertEqual(Int(duration * 22050), 793_803)
+
+        await fixture.engine.seek(to: 60)
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.finishes, 1)
+        XCTAssertFalse(fixture.states.contains(.playing))
     }
 
     func testASkipBeforeTheStartPlaysFromIt() async throws {
         let fixture = try await EngineFixture.playing()
+        await fixture.engine.seek(to: 5)
         fixture.engine.pause()
 
         await fixture.engine.seek(to: -10)
@@ -335,7 +378,7 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
 
     private static func writeSilence(seconds: Double, to url: URL) throws {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1))
-        let frames = AVAudioFrameCount(seconds * format.sampleRate)
+        let frames = AVAudioFrameCount((seconds * format.sampleRate).rounded())
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
