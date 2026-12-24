@@ -322,8 +322,12 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
     /// Call this after initialization to show duration in the UI before the user presses play.
     public func preload() async {
         guard !hasLoadedAsset else { return }
+        await loadCurrentLocation()
+    }
 
-        if let location = initialLocation {
+    /// Loads the resource a failed load was for, or else the one the navigator opens at.
+    private func loadCurrentLocation() async {
+        if let location = currentLocation ?? initialLocation {
             await go(to: location, options: NavigatorGoOptions(animated: false))
         } else if let link = publication.readingOrder.first {
             await go(to: link, options: NavigatorGoOptions(animated: false))
@@ -336,7 +340,8 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
     /// `navigatorShouldStartPlayback(_:)` is asked when the task starts and again once the first
     /// resource has loaded, so a start meets the answer of the moment it would play. The audio
     /// session comes on only once that last answer admits the start, and before the engine plays:
-    /// a refused start interrupts no other app's audio.
+    /// a refused start interrupts no other app's audio. Neither does a start with nothing to play:
+    /// after a load that failed, a play loads that resource again, and ends there if it fails again.
     ///
     /// A play asked while a seek or a jump owes a restart joins it, and starts once they settle.
     public func play() {
@@ -349,13 +354,9 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
             guard !Task.isCancelled, shouldStartPlayback() else { return }
 
             if !hasLoadedAsset {
-                if let location = initialLocation {
-                    await go(to: location)
-                } else if let link = publication.readingOrder.first {
-                    await go(to: link)
-                }
+                await loadCurrentLocation()
             }
-            guard !Task.isCancelled, shouldStartPlayback() else { return }
+            guard !Task.isCancelled, hasLoadedAsset, shouldStartPlayback() else { return }
             audioSession.start(with: self, isPlaying: false)
             // Apply speed before starting playback (not applied when paused)
             engine.rate = Float(settings.speed)
@@ -493,6 +494,8 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
             if !hasLoadedAsset || resourceIndex != newResourceIndex {
                 log(.info, "Starts playing \(link.href)")
                 let asset = try mediaLoader.makeAsset(for: link)
+                // A load that throws may already have dropped the previous resource.
+                hasLoadedAsset = false
                 // For engines that need direct file access (like EnhancedAudioEngine),
                 // use the sourceURL from configuration. This is necessary because
                 // Readium's virtual URL scheme doesn't work with AVAudioFile.

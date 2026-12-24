@@ -24,6 +24,40 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         XCTAssertEqual(audioSession.startCount, 1)
     }
 
+    /// `testPlayStartsInjectedAudioSession` is the positive control: a play whose resource loads
+    /// starts the session within the wait.
+    func testAFirstLoadThatFailsStartsNoAudioSession() async throws {
+        let audioSession = RecordingAudioSessionManager()
+        let fileURL = temporaryFileURL()
+        let navigator = makeEnhancedNavigator(audioSession: audioSession, sourceURL: fileURL)
+
+        navigator.play()
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(navigator.engine.state, .stopped, "precondition: nothing is loaded")
+        XCTAssertEqual(audioSession.startCount, 0)
+    }
+
+    /// A load that fails has already dropped the resource loaded before it, so the next play has
+    /// nothing to play until a load succeeds.
+    func testAPlayAfterALaterLoadFailedStartsNoAudioSession() async throws {
+        let audioSession = RecordingAudioSessionManager()
+        let fileURL = temporaryFileURL()
+        try writeSilence(to: fileURL)
+        let navigator = makeEnhancedNavigator(audioSession: audioSession, sourceURL: fileURL)
+        await navigator.preload()
+        XCTAssertEqual(navigator.engine.state, .paused, "precondition: the first resource loaded")
+        try FileManager.default.removeItem(at: fileURL)
+        let landed = await navigator.goForward(options: NavigatorGoOptions())
+        XCTAssertFalse(landed, "precondition: the second resource failed to load")
+
+        navigator.play()
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(navigator.engine.state, .stopped, "precondition: nothing is loaded")
+        XCTAssertEqual(audioSession.startCount, 0)
+    }
+
     func testEngineStateChangesUseInjectedAudioSession() {
         let audioSession = RecordingAudioSessionManager()
         let (navigator, engine) = makeNavigator(audioSession: audioSession)
@@ -112,6 +146,38 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         XCTAssertNil(weakNavigator, "the release freed the navigator")
         XCTAssertEqual(audioSession.endCount, 1)
         XCTAssertEqual(engine.stopCount, 1)
+    }
+
+    /// Two resources read from `sourceURL` by the real engine, which drops its file before a load
+    /// that fails, and then ignores a play.
+    private func makeEnhancedNavigator(
+        audioSession: RecordingAudioSessionManager,
+        sourceURL: URL
+    ) -> AudioNavigator {
+        let publication = Publication(
+            manifest: Manifest(
+                metadata: Metadata(title: "Test Audiobook"),
+                readingOrder: (0 ..< 2).map { Link(href: "track\($0).mp3", mediaType: .mp3, duration: 60) }
+            )
+        )
+        return AudioNavigator(
+            publication: publication,
+            config: AudioNavigator.Configuration(engineFactory: { EnhancedAudioEngine() }, sourceURL: sourceURL),
+            audioSession: audioSession
+        )
+    }
+
+    private func temporaryFileURL() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func writeSilence(to url: URL) throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
+        buffer.frameLength = 44100
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
     }
 
     private func makeNavigator(
