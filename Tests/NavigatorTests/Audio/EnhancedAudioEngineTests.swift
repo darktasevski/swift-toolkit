@@ -254,6 +254,23 @@ final class EnhancedAudioEngineTests: XCTestCase {
         try await fixture.assertPlays(from: 0.5)
     }
 
+    /// Starting the audio engine can activate the audio session, which interrupts other apps.
+    func testAPlayAtTheEndFinishesWithoutStartingTheAudioEngine() async throws {
+        let fixture = try await EngineFixture(seconds: 3)
+        object_setClass(fixture.engine.audioEngine, UnstartableAudioEngine.self)
+        await fixture.engine.seek(to: 1)
+        XCTAssertFalse(fixture.engine.isAtEnd)
+        fixture.engine.play()
+        XCTAssertEqual(fixture.finishes, 0, "precondition: a play that needs the audio engine fails")
+
+        await fixture.engine.seek(to: 20)
+        XCTAssertTrue(fixture.engine.isAtEnd)
+        fixture.engine.play()
+
+        XCTAssertEqual(fixture.finishes, 1)
+        XCTAssertEqual(fixture.engine.state, .paused)
+    }
+
     func testASeekWhilePlayingPastTheEndFinishesThere() async throws {
         let fixture = try await EngineFixture.playing()
 
@@ -405,6 +422,13 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
 
 private enum SetupError: Error {
     case didNotPlay, timedOut
+}
+
+/// Has no stored properties, so that a live `AVAudioEngine` can take this class.
+private final class UnstartableAudioEngine: AVAudioEngine {
+    override func start() throws {
+        throw SetupError.didNotPlay
+    }
 }
 
 /// Blocks the render thread inside one callback, so the audio engine runs and completes no cycle.
