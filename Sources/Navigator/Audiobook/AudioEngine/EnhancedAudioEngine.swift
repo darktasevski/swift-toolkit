@@ -188,6 +188,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         currentFileURL = nil
         seekOffset = 0
         lastKnownTime = 0
+        isGraphConnected = false
         stopTimeUpdates()
 
         // Ensure FFT is set up (may have been destroyed by stop())
@@ -218,9 +219,6 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             seekOffset = 0
             lastKnownTime = 0
 
-            // Connect nodes for this file's format
-            try connectNodes(for: audioFile)
-
             delegate?.engine(self, didChangeState: .paused)
         } catch {
             log(.error, "Failed to load audio file: \(error)")
@@ -230,13 +228,15 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     public func play() {
         guard let audioFile = currentAudioFile else { return }
-        // Before the audio engine starts, which can activate the audio session by itself.
+        // Before the nodes are connected and the audio engine starts, since either can activate the audio
+        // session by itself.
         guard !isAtEnd else {
             finishPlaying()
             return
         }
 
         do {
+            connectGraphIfNeeded()
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
@@ -378,6 +378,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     private var currentAudioFile: AVAudioFile?
     private var currentFileURL: URL?
+    /// Whether the nodes are connected in the format of the loaded file.
+    private var isGraphConnected = false
     private var isPlaying = false
     /// Generation counter to ignore stale completion handlers from an earlier schedule.
     /// Incremented once per `scheduleFile(_:from:)`, whose segments share it.
@@ -557,7 +559,12 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         }
     }
 
-    private func connectNodes(for audioFile: AVAudioFile) throws {
+    /// Connects the nodes in the loaded file's format, for a play and never a load: `mainMixerNode` opens
+    /// the output, which activates the audio session. Internal so a test can add to the graph.
+    func connectGraphIfNeeded() {
+        guard !isGraphConnected, let audioFile = currentAudioFile else { return }
+        isGraphConnected = true
+
         let format = audioFile.processingFormat
 
         // Disconnect existing connections
@@ -581,9 +588,6 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         }
         audioEngine.connect(eqNode, to: mixerNode, format: format)
         audioEngine.connect(mixerNode, to: audioEngine.mainMixerNode, format: format)
-
-        // Prepare the engine
-        audioEngine.prepare()
     }
 
     /// Starts the player node once the output renders a cycle, or returns false when it renders none.

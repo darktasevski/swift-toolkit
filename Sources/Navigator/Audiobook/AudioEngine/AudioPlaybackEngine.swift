@@ -128,7 +128,8 @@ public protocol AudioPlaybackEngine: AnyObject {
     /// Playback rate/speed (1.0 = normal).
     var rate: Float { get set }
 
-    /// Loads an audio asset for playback.
+    /// Loads an audio asset for playback, without starting any audio or activating the audio session,
+    /// which would interrupt other apps: `AudioNavigator` loads before it starts its session.
     ///
     /// - Parameters:
     ///   - asset: The AVURLAsset to load. May use Readium's custom URL scheme.

@@ -15,6 +15,55 @@ import XCTest
 /// that run beside each other.
 @MainActor
 final class EnhancedAudioEngineTests: XCTestCase {
+    // MARK: Loads
+
+    /// On a device, opening the output activates the audio session and stops other apps' audio.
+    func testALoadLeavesTheOutputToThePlay() async throws {
+        let engine = EnhancedAudioEngine()
+        engine.volume = 0
+        defer { engine.stop() }
+        /// Read without `mainMixerNode` or `outputNode`, which create the output.
+        func hasOutput() -> Bool {
+            engine.audioEngine.attachedNodes.contains { $0 is AVAudioOutputNode }
+        }
+
+        try await engine.load(silence(sampleRate: 22050, channels: 1), originalFileURL: nil)
+
+        XCTAssertEqual(engine.state, .paused)
+        XCTAssertFalse(hasOutput())
+
+        engine.play()
+
+        XCTAssertEqual(engine.state, .playing)
+        XCTAssertTrue(hasOutput())
+    }
+
+    func testALaterFilePlaysInItsOwnFormat() async throws {
+        let fixture = try await EngineFixture.playing()
+        fixture.engine.pause()
+        try await fixture.engine.load(silence(sampleRate: 44100, channels: 2), originalFileURL: nil)
+        await fixture.engine.seek(to: 10)
+
+        fixture.engine.play()
+
+        let player = try XCTUnwrap(fixture.engine.audioEngine.attachedNodes.lazy.compactMap { $0 as? AVAudioPlayerNode }.first)
+        let format = player.outputFormat(forBus: 0)
+        XCTAssertEqual(format.sampleRate, 44100)
+        XCTAssertEqual(format.channelCount, 2)
+        try await fixture.assertPlays(from: 10)
+    }
+
+    private func silence(sampleRate: Double, channels: AVAudioChannelCount) throws -> AVURLAsset {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels))
+        let frames = AVAudioFrameCount(sampleRate * 30)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+        return AVURLAsset(url: url)
+    }
+
     // MARK: Outputs that render
 
     func testPlaysFromTheSeekedTime() async throws {
@@ -450,7 +499,8 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
         engine.delegate = self
 
         try await engine.load(AVURLAsset(url: fileURL), originalFileURL: fileURL)
-        // After the load, which disconnects every input of the main mixer.
+        // Before the stall node, since it disconnects every input of the main mixer.
+        engine.connectGraphIfNeeded()
         let mixer = engine.audioEngine.mainMixerNode
         let node = stall.makeNode()
         engine.audioEngine.attach(node)
