@@ -78,6 +78,83 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         XCTAssertEqual(audioSession.startCount, 1)
     }
 
+    /// The play made after a seek back is the positive control: the same navigator then starts the
+    /// session.
+    func testAPlayAtTheEndOfTheLastResourceStartsNoAudioSession() async throws {
+        let audioSession = RecordingAudioSessionManager()
+        let (navigator, delegate) = try await makeEnhancedNavigatorAtTheEnd(ofResource: 1, audioSession: audioSession)
+        defer { navigator.close() }
+
+        navigator.play()
+        try await waitUntil { delegate.finishCount > 0 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(audioSession.startCount, 0)
+        XCTAssertEqual(navigator.state, .paused)
+
+        await navigator.seek(to: 0)
+        navigator.play()
+        try await waitUntil { audioSession.playingChanges.contains(true) }
+
+        XCTAssertEqual(audioSession.startCount, 1)
+    }
+
+    /// The first play, heard to the end, is the positive control: it starts the session once.
+    func testAPlayAfterTheLastResourceWasHeardStartsNoAudioSessionAgain() async throws {
+        let audioSession = RecordingAudioSessionManager()
+        let (navigator, delegate) = try await makeEnhancedNavigatorAtTheEnd(ofResource: 1, audioSession: audioSession)
+        defer { navigator.close() }
+        await navigator.seek(to: 0)
+        navigator.play()
+        try await waitUntil(polls: 3000) { delegate.finishCount == 1 }
+        XCTAssertEqual(audioSession.startCount, 1, "precondition: the last resource was played")
+
+        navigator.play()
+        try await waitUntil { delegate.finishCount == 2 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(audioSession.startCount, 1)
+        XCTAssertEqual(audioSession.endCount, 0, "a session already on is left on")
+        XCTAssertEqual(navigator.state, .paused)
+    }
+
+    func testAToggleAtTheEndOfTheLastResourceStartsNoAudioSession() async throws {
+        let audioSession = RecordingAudioSessionManager()
+        let (navigator, delegate) = try await makeEnhancedNavigatorAtTheEnd(ofResource: 1, audioSession: audioSession)
+        defer { navigator.close() }
+
+        navigator.playPause()
+        try await waitUntil { delegate.finishCount > 0 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(audioSession.startCount, 0)
+        XCTAssertEqual(navigator.state, .paused)
+    }
+
+    func testAPlayAtTheEndOfAnEarlierResourcePlaysTheNextInAStartedAudioSession() async throws {
+        let audioSession = RecordingAudioSessionManager()
+        let (navigator, _) = try await makeEnhancedNavigatorAtTheEnd(ofResource: 0, audioSession: audioSession)
+        defer { navigator.close() }
+
+        navigator.play()
+        try await waitUntil { audioSession.playingChanges.contains(true) }
+
+        XCTAssertEqual(navigator.playbackInfo.resourceIndex, 1)
+        XCTAssertEqual(audioSession.startCount, 1)
+    }
+
+    func testAPlayJustBeforeTheEndPlaysInAStartedAudioSession() async throws {
+        let audioSession = RecordingAudioSessionManager()
+        let (navigator, _) = try await makeEnhancedNavigatorAtTheEnd(ofResource: 1, audioSession: audioSession)
+        defer { navigator.close() }
+        await navigator.seek(to: 0.9)
+
+        navigator.play()
+        try await waitUntil { audioSession.playingChanges.contains(true) }
+
+        XCTAssertEqual(audioSession.startCount, 1)
+    }
+
     func testEngineStateChangesUseInjectedAudioSession() {
         let audioSession = RecordingAudioSessionManager()
         let (navigator, engine) = makeNavigator(audioSession: audioSession)
@@ -187,8 +264,26 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         )
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0 ..< 200 where !condition() {
+    /// Paused at the end of a resource, by a seek past it, with the session not started yet.
+    private func makeEnhancedNavigatorAtTheEnd(
+        ofResource index: Int,
+        audioSession: RecordingAudioSessionManager
+    ) async throws -> (navigator: AudioNavigator, delegate: StartAskCountingDelegate) {
+        let fileURL = temporaryFileURL()
+        try writeSilence(to: fileURL)
+        let navigator = makeEnhancedNavigator(audioSession: audioSession, sourceURL: fileURL)
+        let delegate = StartAskCountingDelegate()
+        navigator.delegate = delegate
+        let landed = await navigator.go(to: navigator.publication.readingOrder[index], options: NavigatorGoOptions())
+        XCTAssertTrue(landed, "precondition: the resource loaded")
+        await navigator.seek(to: 60)
+        XCTAssertEqual(navigator.currentTime, navigator.engine.duration, "precondition: at the end")
+        XCTAssertEqual(audioSession.startCount, 0, "precondition: nothing has played yet")
+        return (navigator, delegate)
+    }
+
+    private func waitUntil(polls: Int = 200, _ condition: () -> Bool) async throws {
+        for _ in 0 ..< polls where !condition() {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertTrue(condition(), "precondition: the awaited step happened")
@@ -227,13 +322,20 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
     }
 }
 
-/// Shows that a start task has run: the navigator asks as it begins.
+/// Shows that a start task has run, since the navigator asks as it begins, and that the engine
+/// reported the end of a resource.
 @MainActor
 private final class StartAskCountingDelegate: AudioNavigatorDelegate {
     private(set) var askCount = 0
+    private(set) var finishCount = 0
 
     func navigatorShouldStartPlayback(_: AudioNavigator) -> Bool {
         askCount += 1
+        return true
+    }
+
+    func navigator(_: AudioNavigator, shouldPlayNextResource _: MediaPlaybackInfo) -> Bool {
+        finishCount += 1
         return true
     }
 

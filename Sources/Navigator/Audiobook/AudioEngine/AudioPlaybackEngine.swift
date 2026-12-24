@@ -114,6 +114,14 @@ public protocol AudioPlaybackEngine: AnyObject {
     /// Duration of the current item in seconds, if known.
     var duration: Double? { get }
 
+    /// Whether the engine is not playing and has nothing left to play in the current item, so that
+    /// `play()` would only report the item finished. `AudioNavigator` starts no audio session for such
+    /// a play.
+    ///
+    /// Return true only if `play()` then reports the finish without starting any audio, which would
+    /// interrupt other apps. Default is false.
+    var isAtEnd: Bool { get }
+
     /// Playback volume (0.0 to 1.0).
     var volume: Float { get set }
 
@@ -143,6 +151,12 @@ public protocol AudioPlaybackEngine: AnyObject {
 
     /// Cleans up resources when the engine is no longer needed.
     func stop()
+}
+
+public extension AudioPlaybackEngine {
+    var isAtEnd: Bool {
+        false
+    }
 }
 
 /// Audio enhancement settings for DSP processing.

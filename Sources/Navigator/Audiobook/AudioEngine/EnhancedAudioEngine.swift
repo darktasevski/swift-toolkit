@@ -123,6 +123,11 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         return Double(audioFile.length) / audioFile.processingFormat.sampleRate
     }
 
+    public var isAtEnd: Bool {
+        guard !isPlaying, let audioFile = currentAudioFile else { return false }
+        return startFrame(in: audioFile, at: lastKnownTime) >= audioFile.length
+    }
+
     public var volume: Float {
         get { baseVolume }
         set {
@@ -222,6 +227,11 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     public func play() {
         guard let audioFile = currentAudioFile else { return }
+        // Before the audio engine starts, which can activate the audio session by itself.
+        guard !isAtEnd else {
+            finishPlaying()
+            return
+        }
 
         do {
             if !audioEngine.isRunning {
@@ -601,9 +611,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
         playerNode.stop()
 
-        let sampleRate = audioFile.processingFormat.sampleRate
-        // Rounded, since many lengths in seconds convert back to just under their last frame.
-        let startFrame = AVAudioFramePosition((time * sampleRate).rounded())
+        let startFrame = startFrame(in: audioFile, at: time)
         let totalFrames = audioFile.length
 
         guard startFrame < totalFrames else {
@@ -628,6 +636,11 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             }
         }
         return true
+    }
+
+    private func startFrame(in audioFile: AVAudioFile, at time: Double) -> AVAudioFramePosition {
+        // Rounded, since many lengths in seconds convert back to just under their last frame.
+        AVAudioFramePosition((time * audioFile.processingFormat.sampleRate).rounded())
     }
 
     private func handlePlaybackCompletion(generation: Int) {
