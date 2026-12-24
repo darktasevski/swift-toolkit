@@ -17,7 +17,9 @@ public protocol TTSEngine: AnyObject {
     var availableVoices: [TTSVoice] { get }
 
     /// Returns the voice with given identifier, if it exists.
-    func voiceWithIdentifier(_ identifier: String) -> TTSVoice?
+    ///
+    /// Asynchronous because finding a voice can wait on another process.
+    func voiceWithIdentifier(_ identifier: String) async -> TTSVoice?
 
     /// Synthesizes the given `utterance` and returns its status.
     ///
@@ -31,7 +33,7 @@ public protocol TTSEngine: AnyObject {
 }
 
 public extension TTSEngine {
-    func voiceWithIdentifier(_ identifier: String) -> TTSVoice? {
+    func voiceWithIdentifier(_ identifier: String) async -> TTSVoice? {
         availableVoices.first { $0.identifier == identifier }
     }
 }

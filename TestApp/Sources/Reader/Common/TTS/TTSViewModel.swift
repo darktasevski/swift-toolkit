@@ -114,7 +114,7 @@ final class TTSViewModel: ObservableObject, Loggable {
     }
 
     func voiceWithIdentifier(_ id: String) -> TTSVoice? {
-        synthesizer.voiceWithIdentifier(id)
+        synthesizer.availableVoices.first { $0.identifier == id }
     }
 
     @objc func start() {

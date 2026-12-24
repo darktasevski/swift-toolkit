@@ -38,11 +38,19 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
     private let debug: Bool = false
     private let synthesizer = AVSpeechSynthesizer()
 
+    /// Waits on the speech daemon, so only `findVoice(_:)` calls it.
+    let lookUpVoice: VoiceLookup
+
     /// Creates a new `AVTTSEngine` instance.
-    public init(
+    public convenience init(
         delegate: AVTTSEngineDelegate? = nil
     ) {
+        self.init(delegate: delegate, lookUpVoice: Self.systemVoice)
+    }
+
+    init(delegate: AVTTSEngineDelegate?, lookUpVoice: @escaping VoiceLookup) {
         self.delegate = delegate
+        self.lookUpVoice = lookUpVoice
 
         super.init()
         synthesizer.delegate = self
@@ -66,8 +74,8 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
             }
             .map { TTSVoice(voice: $0) }
 
-    public func voiceWithIdentifier(_ id: String) -> TTSVoice? {
-        AVSpeechSynthesisVoice(identifier: id)
+    public func voiceWithIdentifier(_ id: String) async -> TTSVoice? {
+        await findVoice(.identifier(id))
             .map { TTSVoice(voice: $0) }
     }
 
@@ -80,8 +88,14 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
         guard !_Concurrency.Task.isCancelled else {
             return .success(())
         }
+        let voice = await findVoice(VoiceRequest(utterance.voiceOrLanguage))
+        // Stopped or superseded while the lookup waited.
+        guard !_Concurrency.Task.isCancelled else {
+            return .success(())
+        }
         let task = Task(
             utterance: utterance,
+            voice: voice,
             onSpeakRange: onSpeakRange
         )
 
@@ -101,12 +115,18 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
 
     private class Task: Equatable, CustomStringConvertible {
         let utterance: TTSUtterance
+        let voice: AVSpeechSynthesisVoice?
         private let onSpeakRange: (Range<String.Index>) -> Void
         var continuation: CheckedContinuation<Result<Void, TTSError>, Never>!
         private(set) var isCancelled: Bool = false
 
-        init(utterance: TTSUtterance, onSpeakRange: @escaping (Range<String.Index>) -> Void) {
+        init(
+            utterance: TTSUtterance,
+            voice: AVSpeechSynthesisVoice?,
+            onSpeakRange: @escaping (Range<String.Index>) -> Void
+        ) {
             self.utterance = utterance
+            self.voice = voice
             self.onSpeakRange = onSpeakRange
         }
 
@@ -139,7 +159,7 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
 //        utter.rate = rateMultiplierToAVRate(task.utterance.rateMultiplier)
 //        utter.pitchMultiplier = Float(task.utterance.pitchMultiplier)
         utter.preUtteranceDelay = task.utterance.delay
-        utter.voice = voice(for: task.utterance)
+        utter.voice = task.voice
         delegate?.avTTSEngine(self, didCreateUtterance: utter)
         return utter
     }
@@ -343,15 +363,6 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
     private func stopEngine() {
         synthesizer.stopSpeaking(at: .immediate)
     }
-
-    private func voice(for utterance: TTSUtterance) -> AVSpeechSynthesisVoice? {
-        switch utterance.voiceOrLanguage {
-        case let .left(voice):
-            return AVSpeechSynthesisVoice(identifier: voice.identifier)
-        case let .right(language):
-            return AVSpeechSynthesisVoice(language: language)
-        }
-    }
 }
 
 private extension TTSVoice {
@@ -405,12 +416,6 @@ private extension TTSVoice.Quality {
         @unknown default:
             return nil
         }
-    }
-}
-
-private extension AVSpeechSynthesisVoice {
-    convenience init?(language: Language) {
-        self.init(language: language.code.bcp47)
     }
 }
 

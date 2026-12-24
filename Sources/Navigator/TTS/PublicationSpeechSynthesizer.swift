@@ -177,10 +177,11 @@ public class PublicationSpeechSynthesizer: Loggable {
     /// Returns the first voice with the given `identifier` supported by the TTS `engine`.
     ///
     /// This can be used to restore the user selected voice after storing it in the user defaults.
-    public func voiceWithIdentifier(_ identifier: String) -> TTSVoice? {
-        let voice = lastUsedVoice.takeIf { $0.identifier == identifier }
-            ?? engine.voiceWithIdentifier(identifier)
-
+    public func voiceWithIdentifier(_ identifier: String) async -> TTSVoice? {
+        if let voice = lastUsedVoice, voice.identifier == identifier {
+            return voice
+        }
+        let voice = await engine.voiceWithIdentifier(identifier)
         lastUsedVoice = voice
         return voice
     }
@@ -300,11 +301,17 @@ public class PublicationSpeechSynthesizer: Loggable {
         }
         state = .playing(utterance, range: nil)
 
+        let voiceOrLanguage = await voiceOrLanguage(for: utterance)
+        // A command that superseded this task during the voice lookup owns the engine now.
+        guard !Task.isCancelled else {
+            return
+        }
+
         let result = await engine.speak(
             TTSUtterance(
                 text: utterance.text,
                 delay: 0,
-                voiceOrLanguage: voiceOrLanguage(for: utterance)
+                voiceOrLanguage: voiceOrLanguage
             ),
             onSpeakRange: { [weak self] range in
                 // A word boundary refines the utterance being played; one reported after a pause,
@@ -345,10 +352,11 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     /// Returns the user selected voice if it's compatible with the utterance language. Otherwise, falls back on
     /// the languages.
-    private func voiceOrLanguage(for utterance: Utterance) -> Either<TTSVoice, Language> {
-        if let voice = config.voiceIdentifier
-            .flatMap({ id in self.voiceWithIdentifier(id) })
-            .takeIf({ voice in utterance.language == nil || utterance.language?.removingRegion() == voice.language.removingRegion() })
+    private func voiceOrLanguage(for utterance: Utterance) async -> Either<TTSVoice, Language> {
+        if
+            let identifier = config.voiceIdentifier,
+            let voice = await voiceWithIdentifier(identifier),
+            utterance.language == nil || utterance.language?.removingRegion() == voice.language.removingRegion()
         {
             return .left(voice)
         } else {
