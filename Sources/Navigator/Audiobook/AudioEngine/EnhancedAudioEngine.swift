@@ -670,8 +670,9 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         guard generation == scheduleGeneration else { return }
         guard isPlaying else { return }
 
-        // A player that is only stopped reports its segment as done too, wherever it was in it.
-        guard let duration, currentTime > duration - 2 else {
+        // A player that is only stopped reports its segment as done too. The time cannot tell the two
+        // apart: a file cut short ends well before the duration that its header claims.
+        guard playerNode.isPlaying else {
             stopLostOutput()
             return
         }
@@ -846,15 +847,15 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     private func startTimeUpdates() {
         stopTimeUpdates()
         lastRendered = SuspendingClock.now
-        timeUpdateTimer = Timer.scheduledTimer(
-            withTimeInterval: timeUpdateInterval,
-            repeats: true
-        ) { [weak self] _ in
+        let timer = Timer(timeInterval: timeUpdateInterval, repeats: true) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
                 self.updateTime()
             }
         }
+        // The common modes include the one a scroll or a drag runs in.
+        RunLoop.main.add(timer, forMode: .common)
+        timeUpdateTimer = timer
     }
 
     /// Keeps the time played, which the node forgets when the system stops the audio engine, as on a
@@ -1095,10 +1096,6 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         let now = CACurrentMediaTime()
         let bufferDuration = Double(buffer.frameLength) / buffer.format.sampleRate
 
-        // Capture currentTime before acquiring lock to avoid accessing @MainActor state inside lock.
-        // This is safe because currentTime is a computed property reading from audio engine state.
-        let capturedCurrentTime = currentTime
-
         // State machine with atomic access
         silenceState.withLock { state in
             switch (state.detectionState, isSilent) {
@@ -1112,10 +1109,9 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
                 if silenceDuration >= longSilenceThreshold {
                     // Long silence: hard seek
                     state.detectionState = .seeking
-                    let skipTo = capturedCurrentTime + silenceDuration
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        await self.seek(to: skipTo)
+                        await self.seek(to: self.currentTime + silenceDuration)
                         self.silenceState.withLock { $0.detectionState = .speech }
                         // Report skip event with duration - TCA accumulates
                         self.delegate?.engine(self, didSkipSilence: silenceDuration)

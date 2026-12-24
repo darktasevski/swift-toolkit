@@ -7,6 +7,7 @@
 import AVFoundation
 @testable import ReadiumNavigator
 import Synchronization
+import UIKit
 import XCTest
 
 /// An output whose route was lost can report itself running and render nothing.
@@ -235,6 +236,42 @@ final class EnhancedAudioEngineTests: XCTestCase {
 
         XCTAssertGreaterThan(fixture.engine.currentTime, 12.9)
         XCTAssertEqual(fixture.states.last, .paused)
+        // The end of the file, which the output reaches once the stall is over, reports paused too.
+        XCTAssertEqual(fixture.finishes, 0)
+        XCTAssertLessThan(fixture.engine.currentTime, 20)
+    }
+
+    func testTheTimeIsReportedWhilePlaying() async throws {
+        let fixture = try await EngineFixture()
+        await fixture.engine.seek(to: 10)
+        fixture.engine.play()
+
+        try await fixture.waitUntil { fixture.times.count >= 4 }
+
+        let first = try XCTUnwrap(fixture.times.first)
+        XCTAssertEqual(first, 11, accuracy: 1)
+        XCTAssertGreaterThan(try XCTUnwrap(fixture.times.last), first)
+    }
+
+    /// A scroll or a drag runs the main run loop in the tracking mode for as long as it lasts.
+    func testTheTimeIsReportedDuringADrag() async throws {
+        let fixture = try await EngineFixture.playing()
+        let countBefore = fixture.times.count
+
+        trackMainRunLoop(for: 2.2)
+        // The updates made meanwhile are waiting for the main actor, which this test held.
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertGreaterThanOrEqual(fixture.times.count, countBefore + 3)
+    }
+
+    private func trackMainRunLoop(for seconds: TimeInterval) {
+        // `UIApplication` makes the tracking mode a common one, and these tests run without it.
+        CFRunLoopAddCommonMode(CFRunLoopGetMain(), CFRunLoopMode(RunLoop.Mode.tracking.rawValue as CFString))
+        let end = Date(timeIntervalSinceNow: seconds)
+        while Date() < end {
+            RunLoop.main.run(mode: .tracking, before: end)
+        }
     }
 
     func testASkipBackAfterTheEndPlaysFromThere() async throws {
@@ -277,6 +314,31 @@ final class EnhancedAudioEngineTests: XCTestCase {
         XCTAssertEqual(fixture.finishes, 0)
         XCTAssertEqual(fixture.engine.currentTime, 10, accuracy: 2)
         XCTAssertEqual(fixture.states.last, .paused)
+    }
+
+    func testAPlayerStoppedJustBeforeTheEndDoesNotFinishTheFile() async throws {
+        let fixture = try await EngineFixture(seconds: 4)
+        await fixture.engine.seek(to: 2.2)
+        fixture.engine.play()
+        try await fixture.waitUntil { fixture.engine.currentTime > 2.4 }
+
+        try fixture.player.stop()
+        try await fixture.waitUntil(within: .seconds(3)) { fixture.engine.state == .paused }
+
+        XCTAssertEqual(fixture.finishes, 0)
+        XCTAssertLessThan(fixture.engine.currentTime, 4)
+    }
+
+    /// A download cut short keeps the length in its header.
+    func testAFileThatHoldsLessThanItClaimsFinishesWhereItsAudioEnds() async throws {
+        let fixture = try await EngineFixture { try EngineFixture.writeStep(claimedFrames: 30 * 44100, to: $0) }
+        XCTAssertEqual(fixture.engine.duration, 30)
+
+        fixture.engine.play()
+        try await fixture.waitUntil(within: .seconds(10)) { fixture.engine.state == .paused }
+
+        XCTAssertEqual(fixture.finishes, 1)
+        XCTAssertTrue(fixture.engine.isAtEnd)
     }
 
     func testASkipPastTheEndFinishesThere() async throws {
@@ -465,14 +527,8 @@ final class EnhancedAudioEngineTests: XCTestCase {
     // MARK: Silence skipping
 
     func testAPauseDuringASilenceIsNotSkipped() async throws {
-        let fixture = try await EngineFixture()
-        fixture.engine.silenceSkipConfiguration = SilenceSkipConfiguration(enabled: true)
-        fixture.engine.play()
-        // Into the silence, and before it has lasted long enough to be sped up.
-        try await fixture.waitUntil { fixture.engine.currentTime > 0.25 }
-        fixture.engine.pause()
+        let fixture = try await pausedEarlyInASilence()
         let pausedTime = fixture.engine.currentTime
-        XCTAssertFalse(fixture.isSpeedingUp)
 
         try await Task.sleep(nanoseconds: 8_000_000_000)
         fixture.engine.play()
@@ -481,6 +537,24 @@ final class EnhancedAudioEngineTests: XCTestCase {
         XCTAssertEqual(fixture.skippedSilences, 0)
         XCTAssertLessThan(fixture.engine.currentTime, pausedTime + 5)
     }
+
+    /// Pauses into the silence, and before it has lasted the 0.4 seconds after which it is sped up. A
+    /// busy host can miss that moment, so it is tried again.
+    private func pausedEarlyInASilence() async throws -> EngineFixture {
+        for _ in 1 ... 10 {
+            let fixture = try await EngineFixture()
+            fixture.engine.silenceSkipConfiguration = SilenceSkipConfiguration(enabled: true)
+            fixture.engine.play()
+            try await fixture.waitUntil { fixture.engine.currentTime > 0.25 }
+            fixture.engine.pause()
+            // A speed-up is reported in a later task.
+            try await Task.sleep(nanoseconds: 100_000_000)
+            if !fixture.isSpeedingUp {
+                return fixture
+            }
+        }
+        throw SetupError.timedOut
+    }
 }
 
 @MainActor
@@ -488,6 +562,7 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
     let engine = EnhancedAudioEngine()
     private(set) var states: [AudioEnginePlaybackState] = []
     private(set) var finishes = 0
+    private(set) var times: [Double] = []
     private(set) var isSpeedingUp = false
     private(set) var skippedSilences = 0
     private let stall = OutputStall()
@@ -608,7 +683,9 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
         try (header + Data(repeating: 64, count: 44100)).write(to: url)
     }
 
-    func engine(_ engine: any AudioPlaybackEngine, didUpdateTime time: Double) {}
+    func engine(_ engine: any AudioPlaybackEngine, didUpdateTime time: Double) {
+        times.append(time)
+    }
 
     func engine(_ engine: any AudioPlaybackEngine, didChangeState state: AudioEnginePlaybackState) {
         states.append(state)
