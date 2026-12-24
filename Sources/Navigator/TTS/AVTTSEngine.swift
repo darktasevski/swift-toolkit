@@ -97,8 +97,8 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
                 on(.play(task))
             }
         } onCancel: {
-            // Cancelled on the main thread, the speech stops before `cancel()` returns: the caller
-            // may deactivate the audio session next, which must not happen while it plays.
+            // Cancelled on the main thread, speech that has started stops before `cancel()` returns:
+            // the caller may deactivate the audio session next, which must not happen while it plays.
             if Thread.isMainThread {
                 MainActor.assumeIsolated { stop(task) }
             } else {
