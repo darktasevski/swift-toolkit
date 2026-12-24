@@ -167,6 +167,9 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     private var currentTask: Task<Void, Never>?
 
+    /// Set by `start(from:)` until an utterance plays, which may be one a later skip asked for.
+    private var owesSessionStart = false
+
     private lazy var engine: TTSEngine = engineFactory()
 
     /// List of synthesizer voices supported by the TTS engine.
@@ -189,8 +192,11 @@ public class PublicationSpeechSynthesizer: Loggable {
     private var lastUsedVoice: TTSVoice?
 
     /// (Re)starts the synthesizer from the given locator or the beginning of the publication.
+    ///
+    /// The audio session comes on once there is an utterance to speak, and before the engine speaks
+    /// it: a start that finds none interrupts no other app's audio.
     public func start(from startLocator: Locator? = nil) {
-        audioSession.start(with: audioSessionUser, isPlaying: false)
+        owesSessionStart = true
 
         currentTask?.cancel()
         publicationIterator = publication.content(from: startLocator)?.iterator()
@@ -297,6 +303,10 @@ public class PublicationSpeechSynthesizer: Loggable {
     private func play(_ utterance: Utterance) async {
         guard !Task.isCancelled else {
             return
+        }
+        if owesSessionStart {
+            owesSessionStart = false
+            audioSession.start(with: audioSessionUser, isPlaying: false)
         }
         state = .playing(utterance, range: nil)
 
