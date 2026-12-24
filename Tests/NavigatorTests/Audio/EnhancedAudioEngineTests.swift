@@ -382,6 +382,20 @@ final class EnhancedAudioEngineTests: XCTestCase {
         } catch EnhancedAudioEngineError.audioFileLoadFailed {}
     }
 
+    func testAFileWithoutAValidSampleRateDoesNotLoad() async throws {
+        for sampleRate in [0, Double.nan] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try EngineFixture.writeStep(claimedFrames: 44100, sampleRate: sampleRate, to: url)
+
+            // Not through a fixture, which connects the nodes after the load.
+            do {
+                try await EnhancedAudioEngine().load(AVURLAsset(url: url), originalFileURL: url)
+                XCTFail("A file at \(sampleRate) Hz was loaded")
+            } catch EnhancedAudioEngineError.audioFileLoadFailed {}
+        }
+    }
+
     func testSegmentsPlayBackToBackAndFinishOnce() async throws {
         let fixture = try await EngineFixture { try EngineFixture.writeSteps(16, to: $0) }
         // 1.1 seconds, so that no segment ends where a step does.
@@ -576,14 +590,14 @@ private final class EngineFixture: AudioPlaybackEngineDelegate {
         try file.close()
     }
 
-    /// Writes a second of 8-bit mono PCM at step 16, in a file whose header claims `claimedFrames`.
-    static func writeStep(claimedFrames: Int64, to url: URL) throws {
+    /// Writes 44100 frames of 8-bit mono PCM at step 16, in a file whose header claims `claimedFrames`.
+    static func writeStep(claimedFrames: Int64, sampleRate: Double = 44100, to url: URL) throws {
         func bytes(_ value: some FixedWidthInteger) -> Data {
             withUnsafeBytes(of: value.bigEndian) { Data($0) }
         }
         var header = Data("caff".utf8) + bytes(UInt16(1)) + bytes(UInt16(0))
         header += Data("desc".utf8) + bytes(Int64(32))
-        header += bytes(Double(44100).bitPattern) + Data("lpcm".utf8) + bytes(UInt32(0))
+        header += bytes(sampleRate.bitPattern) + Data("lpcm".utf8) + bytes(UInt32(0))
         // Bytes per packet, frames per packet, channels, bits per channel.
         for value: UInt32 in [1, 1, 1, 8] {
             header += bytes(value)

@@ -211,7 +211,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
         do {
             let audioFile = try AVAudioFile(forReading: url)
-            guard audioFile.length <= Self.maximumLength else {
+            // A header can claim a sample rate of 0 or NaN, which the nodes cannot be connected at.
+            guard audioFile.processingFormat.sampleRate > 0, audioFile.length <= Self.maximumLength else {
                 throw EnhancedAudioEngineError.unsupportedAsset
             }
             currentAudioFile = audioFile
