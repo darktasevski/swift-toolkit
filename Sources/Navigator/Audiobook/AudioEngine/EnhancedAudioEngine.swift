@@ -361,6 +361,9 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
     let audioEngine = AVAudioEngine()
     /// How long playback waits for the output to render. Internal so a test can shorten it.
     var outputWait: Duration = .seconds(5)
+    /// The most frames scheduled as one segment, which counts them in 32 bits: 27 hours at 44.1 kHz.
+    /// Internal so a test can shorten it.
+    var segmentFrameLimit = AVAudioFrameCount.max
     private let playerNode = AVAudioPlayerNode()
     private let timePitchNode = AVAudioUnitTimePitch()
     private var dynamicsProcessor: AVAudioUnitEffect?
@@ -618,22 +621,30 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             return false
         }
 
-        let framesToPlay = AVAudioFrameCount(totalFrames - startFrame)
-
         // Seek to the start position
         audioFile.framePosition = startFrame
 
-        playerNode.scheduleSegment(
-            audioFile,
-            startingFrame: startFrame,
-            frameCount: framesToPlay,
-            at: nil,
-            // The default reports the data as taken, a second or more before the end is heard.
-            completionCallbackType: .dataPlayedBack
-        ) { [weak self] _ in
+        let reportEnd: @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void = { [weak self] _ in
             Task { @MainActor in
                 self?.handlePlaybackCompletion(generation: currentGeneration)
             }
+        }
+
+        // Segments scheduled together play back to back, without a gap.
+        var segmentStart = startFrame
+        while segmentStart < totalFrames {
+            let segmentEnd = min(segmentStart + AVAudioFramePosition(segmentFrameLimit), totalFrames)
+            let isLast = segmentEnd == totalFrames
+            playerNode.scheduleSegment(
+                audioFile,
+                startingFrame: segmentStart,
+                frameCount: AVAudioFrameCount(segmentEnd - segmentStart),
+                at: nil,
+                // The default reports the data as taken, a second or more before the end is heard.
+                completionCallbackType: .dataPlayedBack,
+                completionHandler: isLast ? reportEnd : nil
+            )
+            segmentStart = segmentEnd
         }
         return true
     }
