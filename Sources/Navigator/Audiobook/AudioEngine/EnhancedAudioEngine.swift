@@ -188,6 +188,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         currentFileURL = nil
         seekOffset = 0
         lastKnownTime = 0
+        isGraphConnected = false
         stopTimeUpdates()
 
         // Ensure FFT is set up (may have been destroyed by stop())
@@ -215,9 +216,6 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
             seekOffset = 0
             lastKnownTime = 0
 
-            // Connect nodes for this file's format
-            try connectNodes(for: audioFile)
-
             delegate?.engine(self, didChangeState: .paused)
         } catch {
             log(.error, "Failed to load audio file: \(error)")
@@ -234,6 +232,7 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         }
 
         do {
+            connectGraphIfNeeded()
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
@@ -369,6 +368,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     private var currentAudioFile: AVAudioFile?
     private var currentFileURL: URL?
+    /// Whether the nodes are connected in the format of the loaded file.
+    private var isGraphConnected = false
     private var isPlaying = false
     /// Generation counter to ignore stale completion handlers from previous segments.
     /// Incremented each time we schedule a new segment.
@@ -548,7 +549,13 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         }
     }
 
-    private func connectNodes(for audioFile: AVAudioFile) throws {
+    /// Connects the nodes for the loaded file, at its first play instead of its load: reading
+    /// `mainMixerNode` opens the output, which activates the audio session by itself and stops other
+    /// apps' audio. Internal so a test can add to the graph before a play.
+    func connectGraphIfNeeded() {
+        guard !isGraphConnected, let audioFile = currentAudioFile else { return }
+        isGraphConnected = true
+
         let format = audioFile.processingFormat
 
         // Disconnect existing connections
@@ -572,9 +579,6 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         }
         audioEngine.connect(eqNode, to: mixerNode, format: format)
         audioEngine.connect(mixerNode, to: audioEngine.mainMixerNode, format: format)
-
-        // Prepare the engine
-        audioEngine.prepare()
     }
 
     /// Starts the player node once the output renders a cycle, or returns false when it renders none.
