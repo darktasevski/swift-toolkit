@@ -131,6 +131,41 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         XCTAssertEqual(synthesizer.state, .stopped)
     }
 
+    /// The voice lookup of the utterance a skip leaves holds the skip's own up. A pause meanwhile keeps
+    /// the utterance skipped to, so a resume loses none.
+    func testAPauseAfterASkipDuringTheVoiceLookupKeepsTheUtteranceSkippedTo() async throws {
+        let engine = SlowVoiceTTSEngine()
+        let (synthesizer, _) = try makeSynthesizer(engine)
+        synthesizer.config.voiceIdentifier = SlowVoiceTTSEngine.voice.identifier
+        synthesizer.start()
+        try await waitUntil("the saved voice is being looked up") { engine.isLookingUp }
+
+        synthesizer.next()
+        synthesizer.pause()
+        synthesizer.resume()
+        engine.answer()
+        try await waitUntil("an utterance is being spoken") { !engine.spokenTexts.isEmpty }
+
+        XCTAssertEqual(engine.spokenTexts, [Self.sentences[1]])
+    }
+
+    /// A resume that finds nothing paused, as after a skip that already plays, interrupts nothing.
+    func testAResumeAfterASkipStillSpeaksTheUtteranceSkippedTo() async throws {
+        let engine = SlowVoiceTTSEngine()
+        let (synthesizer, _) = try makeSynthesizer(engine)
+        synthesizer.config.voiceIdentifier = SlowVoiceTTSEngine.voice.identifier
+        synthesizer.start()
+        try await waitUntil("the saved voice is being looked up") { engine.isLookingUp }
+
+        synthesizer.pause()
+        synthesizer.next()
+        synthesizer.resume()
+        engine.answer()
+        try await waitUntil("an utterance is being spoken") { !engine.spokenTexts.isEmpty }
+
+        XCTAssertEqual(engine.spokenTexts, [Self.sentences[1]])
+    }
+
     private func makeSynthesizer(
         _ engine: TTSEngine,
         html: String = "<p>\(PublicationSpeechSynthesizerStateTests.sentences.joined(separator: " "))</p>"
@@ -233,8 +268,8 @@ private final class StubbornTTSEngine: TTSEngine {
     }
 }
 
-/// Finds its one voice only when the test answers the lookup, and records the voice of each utterance
-/// it is asked to speak.
+/// Finds its one voice only when the test answers the lookup, and records the text and voice of each
+/// utterance it is asked to speak.
 @MainActor
 private final class SlowVoiceTTSEngine: TTSEngine {
     static let voice = TTSVoice(
@@ -245,6 +280,7 @@ private final class SlowVoiceTTSEngine: TTSEngine {
         quality: nil
     )
 
+    private(set) var spokenTexts: [String] = []
     private(set) var spokenVoices: [TTSVoice?] = []
     private var lookup: CheckedContinuation<Void, Never>?
 
@@ -270,6 +306,7 @@ private final class SlowVoiceTTSEngine: TTSEngine {
         _ utterance: TTSUtterance,
         onSpeakRange _: @escaping (Range<String.Index>) -> Void
     ) async -> Result<Void, TTSError> {
+        spokenTexts.append(utterance.text)
         if case let .left(voice) = utterance.voiceOrLanguage {
             spokenVoices.append(voice)
         } else {

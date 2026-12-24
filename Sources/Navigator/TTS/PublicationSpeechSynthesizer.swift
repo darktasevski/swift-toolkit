@@ -180,6 +180,7 @@ public class PublicationSpeechSynthesizer: Loggable {
     /// Returns the first voice with the given `identifier` supported by the TTS `engine`.
     ///
     /// This can be used to restore the user selected voice after storing it in the user defaults.
+    /// Asynchronous because finding a voice can wait on another process.
     public func voiceWithIdentifier(_ identifier: String) async -> TTSVoice? {
         if let voice = lastUsedVoice, voice.identifier == identifier {
             return voice
@@ -226,7 +227,6 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     /// Resumes an utterance interrupted with `pause()`.
     public func resume() {
-        currentTask?.cancel()
         if case let .paused(utterance) = state {
             replaceTask { await self.play(utterance) }
         }
@@ -256,6 +256,9 @@ public class PublicationSpeechSynthesizer: Loggable {
     private func skip(_ direction: Direction) {
         currentTask?.cancel()
         if let utterance = utterances.next(direction) {
+            // Reported before the task it replaces returns, which a voice lookup can hold up: a pause
+            // meanwhile keeps the utterance the cursor is on.
+            report(utterance)
             replaceTask { await self.play(utterance) }
         } else {
             replaceTask { await self.playNextUtterance(direction) }
@@ -300,16 +303,23 @@ public class PublicationSpeechSynthesizer: Loggable {
         await play(utterance)
     }
 
+    /// Reports `utterance` as the one playing, once, with the audio session on before that.
+    private func report(_ utterance: Utterance) {
+        if owesSessionStart {
+            owesSessionStart = false
+            audioSession.start(with: audioSessionUser, isPlaying: false)
+        }
+        if state != .playing(utterance, range: nil) {
+            state = .playing(utterance, range: nil)
+        }
+    }
+
     /// Plays the given `utterance` with the TTS `engine`.
     private func play(_ utterance: Utterance) async {
         guard !Task.isCancelled else {
             return
         }
-        if owesSessionStart {
-            owesSessionStart = false
-            audioSession.start(with: audioSessionUser, isPlaying: false)
-        }
-        state = .playing(utterance, range: nil)
+        report(utterance)
 
         let voiceOrLanguage = await voiceOrLanguage(for: utterance)
         // A command that superseded this task during the voice lookup owns the engine now.
