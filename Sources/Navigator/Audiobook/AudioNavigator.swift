@@ -345,10 +345,10 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
     /// it loads that resource again, and ends there if the load throws again. `AVPlayerEngine`'s load
     /// never throws, so with it a play of an unreadable resource still turns the session on.
     ///
-    /// A play at the end of a resource goes on to the next one, whose own start turns the session on.
-    /// At the end of the last one it leaves the session as it is, if the engine answers
-    /// `AudioPlaybackEngine.isAtEnd`. `AVPlayerEngine` does not, so with it that play still turns the
-    /// session on.
+    /// A play at the end of a resource leaves the session as it is, if the engine answers
+    /// `AudioPlaybackEngine.isAtEnd`. It goes on to the next resource, whose own start turns the
+    /// session on, if there is one and the delegate's `navigator(_:shouldPlayNextResource:)` allows it.
+    /// `AVPlayerEngine` does not answer, so with it a play at the end still turns the session on.
     ///
     /// A play asked while a seek or a jump owes a restart joins it, and starts once they settle.
     public func play() {

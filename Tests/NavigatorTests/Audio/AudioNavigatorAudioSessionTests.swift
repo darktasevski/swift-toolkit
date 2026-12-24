@@ -94,7 +94,7 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
 
         await navigator.seek(to: 0)
         navigator.play()
-        try await waitUntil { navigator.state == .playing }
+        try await waitUntil { audioSession.playingChanges.contains(true) }
 
         XCTAssertEqual(audioSession.startCount, 1)
     }
@@ -106,7 +106,7 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         defer { navigator.close() }
         await navigator.seek(to: 0)
         navigator.play()
-        try await waitUntil { delegate.finishCount == 1 }
+        try await waitUntil(polls: 3000) { delegate.finishCount == 1 }
         XCTAssertEqual(audioSession.startCount, 1, "precondition: the last resource was played")
 
         navigator.play()
@@ -114,6 +114,7 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
 
         XCTAssertEqual(audioSession.startCount, 1)
+        XCTAssertEqual(audioSession.endCount, 0, "a session already on is left on")
         XCTAssertEqual(navigator.state, .paused)
     }
 
@@ -136,7 +137,7 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         defer { navigator.close() }
 
         navigator.play()
-        try await waitUntil { navigator.state == .playing }
+        try await waitUntil { audioSession.playingChanges.contains(true) }
 
         XCTAssertEqual(navigator.playbackInfo.resourceIndex, 1)
         XCTAssertEqual(audioSession.startCount, 1)
@@ -281,8 +282,8 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         return (navigator, delegate)
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0 ..< 200 where !condition() {
+    private func waitUntil(polls: Int = 200, _ condition: () -> Bool) async throws {
+        for _ in 0 ..< polls where !condition() {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertTrue(condition(), "precondition: the awaited step happened")

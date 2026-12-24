@@ -260,7 +260,7 @@ final class EnhancedAudioEngineTests: XCTestCase {
         await fixture.engine.seek(to: 1)
         XCTAssertFalse(fixture.engine.isAtEnd)
         fixture.engine.play()
-        XCTAssertEqual(fixture.finishes, 0, "precondition: a play that needs the audio engine fails")
+        XCTAssertEqual(fixture.engine.state, .paused, "precondition: a play that needs the audio engine fails")
 
         await fixture.engine.seek(to: 20)
         XCTAssertTrue(fixture.engine.isAtEnd)
