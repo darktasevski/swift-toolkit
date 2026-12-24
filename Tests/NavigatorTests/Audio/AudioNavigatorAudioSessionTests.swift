@@ -24,22 +24,32 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         XCTAssertEqual(audioSession.startCount, 1)
     }
 
-    /// `testPlayStartsInjectedAudioSession` is the positive control: a play whose resource loads
-    /// starts the session within the wait.
+    /// The play made once the resource can be read is the positive control: the same navigator then
+    /// starts the session.
     func testAFirstLoadThatFailsStartsNoAudioSession() async throws {
         let audioSession = RecordingAudioSessionManager()
         let fileURL = temporaryFileURL()
         let navigator = makeEnhancedNavigator(audioSession: audioSession, sourceURL: fileURL)
+        let delegate = StartAskCountingDelegate()
+        navigator.delegate = delegate
+        defer { navigator.close() }
 
         navigator.play()
+        try await waitUntil { delegate.askCount > 0 }
         try await Task.sleep(nanoseconds: 300_000_000)
 
         XCTAssertEqual(navigator.engine.state, .stopped, "precondition: nothing is loaded")
         XCTAssertEqual(audioSession.startCount, 0)
+
+        try writeSilence(to: fileURL)
+        navigator.play()
+        try await waitUntil { audioSession.startCount > 0 }
+
+        XCTAssertEqual(audioSession.startCount, 1)
     }
 
     /// A load that fails has already dropped the resource loaded before it, so the next play has
-    /// nothing to play until a load succeeds.
+    /// nothing to play until a load succeeds, as the last one here does.
     func testAPlayAfterALaterLoadFailedStartsNoAudioSession() async throws {
         let audioSession = RecordingAudioSessionManager()
         let fileURL = temporaryFileURL()
@@ -50,12 +60,22 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         try FileManager.default.removeItem(at: fileURL)
         let landed = await navigator.goForward(options: NavigatorGoOptions())
         XCTAssertFalse(landed, "precondition: the second resource failed to load")
+        let delegate = StartAskCountingDelegate()
+        navigator.delegate = delegate
+        defer { navigator.close() }
 
         navigator.play()
+        try await waitUntil { delegate.askCount > 0 }
         try await Task.sleep(nanoseconds: 300_000_000)
 
         XCTAssertEqual(navigator.engine.state, .stopped, "precondition: nothing is loaded")
         XCTAssertEqual(audioSession.startCount, 0)
+
+        try writeSilence(to: fileURL)
+        navigator.play()
+        try await waitUntil { audioSession.startCount > 0 }
+
+        XCTAssertEqual(audioSession.startCount, 1)
     }
 
     func testEngineStateChangesUseInjectedAudioSession() {
@@ -167,6 +187,13 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         )
     }
 
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0 ..< 200 where !condition() {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(condition(), "precondition: the awaited step happened")
+    }
+
     private func temporaryFileURL() -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
@@ -198,6 +225,19 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         )
         return (navigator, engine)
     }
+}
+
+/// Shows that a start task has run: the navigator asks as it begins.
+@MainActor
+private final class StartAskCountingDelegate: AudioNavigatorDelegate {
+    private(set) var askCount = 0
+
+    func navigatorShouldStartPlayback(_: AudioNavigator) -> Bool {
+        askCount += 1
+        return true
+    }
+
+    func navigator(_: any Navigator, presentError _: NavigatorError) {}
 }
 
 private final class RecordingAudioSessionManager: AudioSessionManaging {

@@ -319,7 +319,8 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
 
     /// Preloads the first resource to make duration available without starting playback.
     ///
-    /// Call this after initialization to show duration in the UI before the user presses play.
+    /// Call this after initialization to show duration in the UI before the user presses play. After
+    /// a load that failed, it loads that resource again.
     public func preload() async {
         guard !hasLoadedAsset else { return }
         await loadCurrentLocation()
@@ -340,8 +341,9 @@ public final class AudioNavigator: Navigator, Configurable, AudioSessionUser, Lo
     /// `navigatorShouldStartPlayback(_:)` is asked when the task starts and again once the first
     /// resource has loaded, so a start meets the answer of the moment it would play. The audio
     /// session comes on only once that last answer admits the start, and before the engine plays:
-    /// a refused start interrupts no other app's audio. Neither does a start with nothing to play:
-    /// after a load that failed, a play loads that resource again, and ends there if it fails again.
+    /// a refused start interrupts no other app's audio. Neither does a play after a load that threw:
+    /// it loads that resource again, and ends there if the load throws again. `AVPlayerEngine`'s load
+    /// never throws, so with it a play of an unreadable resource still turns the session on.
     ///
     /// A play asked while a seek or a jump owes a restart joins it, and starts once they settle.
     public func play() {

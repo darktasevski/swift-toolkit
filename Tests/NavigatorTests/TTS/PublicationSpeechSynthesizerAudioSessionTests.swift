@@ -9,7 +9,8 @@ import ReadiumShared
 import Testing
 
 /// `start(from:)` starts the audio session once it has found an utterance, so the session is active by
-/// the time that utterance reaches the engine, and stays off when there is none.
+/// the time that utterance reaches the engine, and stays off when there is none. It starts before the
+/// synthesizer reports that it plays, since the session drops a report from anyone but its user.
 @MainActor
 struct PublicationSpeechSynthesizerAudioSessionTests {
     /// Each start turns the session on once, whichever utterances follow it.
@@ -19,14 +20,14 @@ struct PublicationSpeechSynthesizerAudioSessionTests {
         defer { synthesizer.stop() }
 
         synthesizer.start()
-        try await waitUntil { events.all.count >= 2 }
-        synthesizer.next()
         try await waitUntil { events.all.count >= 3 }
+        synthesizer.next()
+        try await waitUntil { events.all.count >= 4 }
         synthesizer.pause()
         synthesizer.start()
-        try await waitUntil { events.all.count >= 5 }
+        try await waitUntil { events.all.count >= 7 }
 
-        #expect(events.all == ["session", "speak", "speak", "session", "speak"])
+        #expect(events.all == ["session", "playing", "speak", "speak", "session", "playing", "speak"])
     }
 
     /// A skip replaces a start that has not found its utterance yet, and still speaks.
@@ -39,7 +40,7 @@ struct PublicationSpeechSynthesizerAudioSessionTests {
         synthesizer.next()
         try await waitUntil { events.all.contains("speak") }
 
-        #expect(events.all == ["session", "speak"])
+        #expect(events.all == ["session", "playing", "speak"])
     }
 
     /// A start that finds nothing to speak leaves the audio session off, so it interrupts no other
@@ -177,7 +178,11 @@ private final class RecordingAudioSession: AudioSessionManaging {
         ends += 1
     }
 
-    func user(_: AudioSessionUser, didChangePlaying _: Bool) {}
+    func user(_: AudioSessionUser, didChangePlaying isPlaying: Bool) {
+        if isPlaying {
+            events?.record("playing")
+        }
+    }
 }
 
 /// Speaks nothing; each utterance lasts until the synthesizer cancels it.
