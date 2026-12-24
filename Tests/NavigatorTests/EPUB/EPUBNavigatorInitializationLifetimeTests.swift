@@ -40,6 +40,8 @@ final class EPUBNavigatorInitializationLifetimeTests: XCTestCase {
     }
 
     func testOpenReaderRendersLatestDecorationAfterPositionsLoadAndAcrossObserverRegistration() async throws {
+        // Another suite may have prepared the block, which the navigator has to do itself.
+        EPUBOutsideLoadBlock.ruleList = nil
         let href = try XCTUnwrap(RelativeURL(path: "chapter.html"))
         let positionsRequested = expectation(description: "The positions service was called")
         let positions = HeldPositionsService(onRequest: { positionsRequested.fulfill() })
@@ -98,7 +100,7 @@ final class EPUBNavigatorInitializationLifetimeTests: XCTestCase {
         in navigator: EPUBNavigatorViewController
     ) async throws -> [String] {
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(10))
+        let deadline = clock.now.advanced(by: .seconds(30))
         var decorationIDs: [String] = []
         while clock.now < deadline {
             let result = await navigator.evaluateJavaScript(

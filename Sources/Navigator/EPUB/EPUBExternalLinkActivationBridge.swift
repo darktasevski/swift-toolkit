@@ -10,9 +10,21 @@ import WebKit
 /// Runs `external-link-activation.js` in its own content world and receives its
 /// `externalLinkActivated` messages. In the page world a publication script could redefine the
 /// globals the script calls at click time, or post the message itself; here it can do neither.
+/// Only a publication served from its own base URL runs its scripts: the publication policy's
+/// Content-Security-Policy stops every other.
 @MainActor
 final class EPUBExternalLinkActivationBridge: NSObject, Loggable {
-    static let contentWorld = WKContentWorld.world(name: "ReadiumExternalLinkActivation")
+    /// From iOS 27 the script also sees into a closed shadow root. Before that, WebKit handles the
+    /// click on a link in one, and connects to its host, before the navigation policy cancels it.
+    static let contentWorld: WKContentWorld = {
+        guard #available(iOS 27.0, macCatalyst 27.0, *) else {
+            return .world(name: "ReadiumExternalLinkActivation")
+        }
+        let configuration = WKContentWorld.Configuration()
+        configuration.allowAccessingClosedShadowRoots = true
+        return WKContentWorld(configuration: configuration)
+    }()
+
     static let messageName = "externalLinkActivated"
 
     private static let source: String? = {

@@ -45,6 +45,7 @@ enum EPUBPageWorldLog: Loggable {
         case invalidScrollProgression = "invalid_scroll_progression"
 
         case positionsLoadFailed = "positions_load_failed"
+        case outsideLoadBlockFailed = "outside_load_block_failed"
         case internalLinkUnavailable = "internal_link_unavailable"
         case noteFragmentUnavailable = "note_fragment_unavailable"
         case noteResourceUnavailable = "note_resource_unavailable"
@@ -71,7 +72,7 @@ enum EPUBPageWorldLog: Loggable {
             switch self {
             case .javaScriptConsoleMessage, .malformedDOMRange:
                 return .debug
-            case .javaScriptUncaughtError, .positionsLoadFailed, .resourceRangeReadFailed, .resourceReadFailed, .publicationCSSLoadFailed, .javaScriptEvaluationFailed, .webNavigationFailed, .provisionalWebNavigationFailed:
+            case .javaScriptUncaughtError, .positionsLoadFailed, .outsideLoadBlockFailed, .resourceRangeReadFailed, .resourceReadFailed, .publicationCSSLoadFailed, .javaScriptEvaluationFailed, .webNavigationFailed, .provisionalWebNavigationFailed:
                 return .error
             case .malformedSelectionBody,
                  .malformedDecorationActivationBody,

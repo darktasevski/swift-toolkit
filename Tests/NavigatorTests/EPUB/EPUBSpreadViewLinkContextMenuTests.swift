@@ -12,7 +12,7 @@ import XCTest
 /// A long-press on a link that leaves the publication offers one item on the tap path and never a
 /// preview; a link inside the publication offers nothing.
 @MainActor
-final class EPUBSpreadViewLinkContextMenuTests: XCTestCase {
+final class EPUBSpreadViewLinkContextMenuTests: EPUBSpreadViewTestCase {
     /// Built the way `WebViewServer.serve(at:handler:)` builds a publication base.
     private let base = AnyURL(string: "readium://publication/")!.absoluteURL!
 

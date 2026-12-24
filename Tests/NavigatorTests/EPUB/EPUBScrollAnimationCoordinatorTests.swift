@@ -8,7 +8,7 @@
 import XCTest
 
 @MainActor
-final class EPUBScrollAnimationCoordinatorTests: XCTestCase {
+final class EPUBScrollAnimationCoordinatorTests: XCTestCase, MainActorWaiting {
     func testCancellationResumesOnlyTheMatchingPendingRequest() async {
         let coordinator = EPUBScrollAnimationCoordinator()
         var finished = false
@@ -117,18 +117,5 @@ final class EPUBScrollAnimationCoordinatorTests: XCTestCase {
         )
         XCTAssertEqual(coordinator.lastSettlementForTesting, .fellBack)
         withExtendedLifetime(superseded) {}
-    }
-
-    private func waitUntil(
-        _ predicate: @MainActor () -> Bool,
-        iterations: Int = 100
-    ) async {
-        for _ in 0 ..< iterations {
-            if predicate() {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Condition did not become true")
     }
 }

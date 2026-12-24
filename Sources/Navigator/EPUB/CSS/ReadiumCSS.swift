@@ -244,7 +244,11 @@ extension ReadiumCSS: HTMLInjectable {
     }
 }
 
+private let dirAttribute = "\\sdir=[\"']\\w*[\"']"
+
+/// The attribute is optional, so that a tag without one is matched too and the search moves past it.
+/// Trying again from every place inside such a tag takes quadratic time.
 private let dirRegex = try! NSRegularExpression(
-    pattern: "(<(?:html|body)[^>]*)\\s+dir=[\"']\\w*[\"']",
-    options: [.caseInsensitive, .anchorsMatchLines]
+    pattern: "(<(?:html|body)(?:[^>]*(?=\(dirAttribute))|[^>]*))(?:\(dirAttribute))?",
+    options: .caseInsensitive
 )

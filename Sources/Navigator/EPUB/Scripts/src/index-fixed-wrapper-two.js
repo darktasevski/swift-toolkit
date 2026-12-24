@@ -7,6 +7,7 @@
 // Script used for the single spread wrapper HTML page for fixed layout resources.
 
 import { FixedPage, PageType } from "./fixed-page";
+import { isStylesheetSettled } from "./stylesheet-settlement";
 
 var pages = {
   left: FixedPage("page-left", PageType.SPREAD_LEFT),
@@ -32,6 +33,9 @@ function getPageWithHref(href) {
 
 // Public API called from Swift.
 global.spread = {
+  // For the native stylesheet wait, over the pages' documents.
+  isStylesheetSettled: isStylesheetSettled,
+
   // Loads resources in the spread.
   load: function (resources) {
     forEachPage(function (page) {

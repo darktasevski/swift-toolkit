@@ -16,26 +16,18 @@ import XCTest
 /// the cancellation is the property, and only a loaded page with the real script shows it. Outbound
 /// links point at `.invalid` hosts, so a click that does slip through reaches no network.
 @MainActor
-final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
-    /// The head script stands for a publication that stops every click on `#blocked` in its own
-    /// window capture listener, registered while the document parses. The body script builds what
-    /// markup cannot: an `a` with no `href` nested in an outbound one, and an HTML `a` with only an
-    /// `xlink:href`. The `srcdoc` frame has no URL of its own: it came from the chapter.
+final class EPUBSpreadViewExternalLinkClickTests: EPUBSpreadViewTestCase {
+    /// `prepare(_:document:)` adds what markup cannot hold. The `srcdoc` frame has no URL of its
+    /// own: it came from the chapter.
     private static let chapter = """
     <!doctype html>
     <html><head>
-    <script>
-    window.addEventListener("click", function (event) {
-      if (event.target.id === "blocked") {
-        event.stopImmediatePropagation();
-        event.preventDefault();
-      }
-    }, true);
-    </script>
     </head><body>
     <p><a id="https" href="https://example.invalid/a?t=1">https</a></p>
     <p><a href="https://example.invalid/nested"><span id="nested">nested</span></a></p>
     <p id="nested-anchor-host"></p>
+    <p id="covered-host"></p>
+    <p id="foreign-host"></p>
     <p><a id="mailto" href="mailto:someone@example.invalid">mailto</a></p>
     <p><a id="internal" href="chapter2.html#n1">internal</a></p>
     <p><a id="fragment" href="#n1">fragment</a></p>
@@ -53,28 +45,77 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
     <p><a id="blocked" href="https://example.invalid/blocked">blocked</a></p>
     <p><a id="based" href="based">based</a></p>
     <div id="shadow-host"></div>
-    <script>
-    document.getElementById("shadow-host").attachShadow({ mode: "open" }).innerHTML =
-      '<a id="inner" href="https://example.invalid/shadow">shadow</a>';
-    const outer = document.createElement("a");
-    outer.href = "https://example.invalid/outer";
-    const anchor = document.createElement("a");
-    anchor.id = "nested-anchor";
-    anchor.textContent = "cite";
-    outer.append(anchor);
-    document.getElementById("nested-anchor-host").append(outer);
-    const xlinkOnly = document.createElement("a");
-    xlinkOnly.id = "html-xlink";
-    xlinkOnly.textContent = "xlink only";
-    xlinkOnly.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "https://example.invalid/html-xlink");
-    document.getElementById("html-xlink-host").append(xlinkOnly);
-    </script>
     <iframe id="srcdoc" srcdoc='<a id="external" href="https://example.invalid/srcdoc">e</a><a id="internal" href="chapter2.html">i</a>'></iframe>
     <p><a id="barrier" href="https://example.invalid/barrier">barrier</a></p>
     <p><a id="internal-barrier" href="chapter2.html#barrier">internal barrier</a></p>
     <p id="n1">note</p>
     </body></html>
     """
+
+    /// A window capture listener in the page's own world that stops every click on `#blocked`, so
+    /// only a script whose listener came first sees one. It registers once the chapter is parsed,
+    /// before WebKit injects document-end scripts. Document start would not do: WebKit runs the user
+    /// scripts of different content worlds in no set order.
+    private static let clickBlocker = WKUserScript(
+        source: """
+        document.addEventListener("readystatechange", function () {
+          window.addEventListener("click", function (event) {
+            if (event.target.id === "blocked") {
+              event.stopImmediatePropagation();
+              event.preventDefault();
+            }
+          }, true);
+        }, { once: true });
+        """,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+    )
+
+    /// Adds to the loaded chapter what its markup cannot hold, from the page's own world, since
+    /// the publication's policy stops a script in the chapter itself: a link in an open shadow
+    /// root, an `a` with no `href` nested in an outbound one, an HTML `a` with only an
+    /// `xlink:href`, and two outbound links that hold what looks like a link into the book: an `a`
+    /// of another namespace, which is no link, and an editable one, which WebKit passes over.
+    private func prepare(_ webView: WKWebView, document: String) async throws {
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const doc = \(document);
+            doc.getElementById("shadow-host").attachShadow({ mode: "open" }).innerHTML =
+              '<a id="inner" href="https://example.invalid/shadow">shadow</a>';
+            const outer = doc.createElement("a");
+            outer.href = "https://example.invalid/outer";
+            const anchor = doc.createElement("a");
+            anchor.id = "nested-anchor";
+            anchor.textContent = "cite";
+            outer.append(anchor);
+            doc.getElementById("nested-anchor-host").append(outer);
+            for (const [id, namespace] of [["foreign", "urn:other"], ["editable", "http://www.w3.org/1999/xhtml"]]) {
+              const outbound = doc.createElement("a");
+              outbound.href = "https://example.invalid/around-" + id;
+              const inner = doc.createElementNS(namespace, "a");
+              inner.setAttribute("id", id);
+              inner.setAttribute("href", "chapter2.html#n1");
+              if (id === "editable") { inner.contentEditable = "true"; }
+              inner.textContent = id;
+              outbound.append(inner);
+              doc.getElementById("covered-host").append(outbound);
+            }
+            const foreignOnly = doc.createElementNS("urn:other", "a");
+            foreignOnly.setAttribute("id", "foreign-only");
+            foreignOnly.setAttribute("href", "https://example.invalid/foreign-only");
+            doc.getElementById("foreign-host").append(foreignOnly);
+            const xlinkOnly = doc.createElement("a");
+            xlinkOnly.id = "html-xlink";
+            xlinkOnly.textContent = "xlink only";
+            xlinkOnly.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "https://example.invalid/html-xlink");
+            doc.getElementById("html-xlink-host").append(xlinkOnly);
+            return true;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+    }
 
     private struct Click {
         let name: String
@@ -107,7 +148,7 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
     ]
 
     func testAReflowableClickOnALinkLeavingThePublicationIsCancelledAndHandedOver() async throws {
-        let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(chapter: Self.chapter)
+        let spreadView = EPUBSpreadViewHosting.makeReflowableSpreadView(chapter: Self.chapter, scripts: [Self.clickBlocker])
         let delegate = RecordingSpreadDelegate()
         spreadView.delegate = delegate
         try await EPUBSpreadViewHosting.waitForDocumentLoad(in: spreadView)
@@ -125,11 +166,22 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
                 #"doc.getElementById("nested-anchor")"#,
                 "https://example.invalid/outer"
             ),
+            .leaving(
+                "an outbound link around another namespace's a",
+                #"doc.getElementById("foreign")"#,
+                "https://example.invalid/around-foreign"
+            ),
+            .leaving(
+                "an outbound link around an editable link into the book",
+                #"doc.getElementById("editable")"#,
+                "https://example.invalid/around-editable"
+            ),
             .leaving("a mailto link", #"doc.getElementById("mailto")"#, "mailto:someone@example.invalid"),
             .left("a link to another resource", #"doc.getElementById("internal")"#, opensInside: "chapter2.html#n1"),
             .left("a link to a fragment", #"doc.getElementById("fragment")"#, opensInside: "chapter.html#n1"),
             .left("a javascript link", #"doc.getElementById("script")"#),
             .left("an anchor without an href", #"doc.getElementById("no-href")"#),
+            .left("another namespace's a", #"doc.getElementById("foreign-only")"#),
             .left("an HTML anchor with only an xlink:href", #"doc.getElementById("html-xlink")"#),
             .leaving("an SVG link", #"doc.getElementById("svg")"#, "https://example.invalid/svg"),
             .leaving("an SVG 1.1 xlink:href link", #"doc.getElementById("xlink")"#, "https://example.invalid/xlink"),
@@ -184,8 +236,9 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
                 leaves: "https://example.invalid/blocked",
                 cancelledAtLink: nil
             ),
+            // The publication's policy refuses a `<base>`, so the link still resolves inside.
             Click(
-                name: "a link resolved against a <base href> on the link's host",
+                name: "a link under a <base href> on another host",
                 target: #"doc.getElementById("based")"#,
                 setUp: #"""
                 const base = doc.createElement("base");
@@ -193,8 +246,8 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
                 doc.head.appendChild(base);
                 """#,
                 tearDown: "base.remove();",
-                leaves: "https://example.invalid/based",
-                cancelledAtLink: true
+                opensInside: "based",
+                cancelledAtLink: false
             ),
             Click(
                 name: "a link clicked after the publication replaced URL and composedPath",
@@ -214,6 +267,7 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
             ),
         ]
 
+        try await prepare(spreadView.webView, document: "document")
         try await assertClicks(clicks, in: spreadView, document: "document", delegate: delegate)
     }
 
@@ -340,6 +394,9 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
         const doc = \(document);
         \(click.setUp)
         const target = \(click.target);
+        if (target == null) {
+          return "missing target";
+        }
         let cancelledAtLink = null;
         const probe = (event) => { cancelledAtLink = event.defaultPrevented; };
         target.addEventListener(type, probe);
@@ -356,6 +413,10 @@ final class EPUBSpreadViewExternalLinkClickTests: XCTestCase {
             in: nil,
             contentWorld: .page
         )
+        // A target the document lacks (a frame that did not load) fails here, naming the click.
+        if result as? String == "missing target" {
+            XCTFail("\(click.name): its target is not in the document")
+        }
         return result as? Bool
     }
 }

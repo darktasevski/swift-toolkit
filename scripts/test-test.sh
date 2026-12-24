@@ -604,9 +604,11 @@ echo "  PASS: TestApp plan includes ReadiumSharedTests"
 
 # The parent pins fork-extensions directly, so pushes to that branch must run
 # this self-test rather than relying on a future PR into main/develop.
-grep -Fq 'branches: [ main, develop, fork-extensions ]' "$REPO_ROOT/.github/workflows/checks.yml" ||
-	fail "Checks workflow does not run for fork-extensions pushes"
-echo "  PASS: fork-extensions pushes run Checks"
+# checks.yml is upstream's, disabled in the fork's Actions settings.
+grep -A1 '^  push:$' "$REPO_ROOT/.github/workflows/fork-checks.yml" |
+	grep -Fxq '    branches: [ fork-extensions ]' ||
+	fail "Fork Checks workflow does not run for fork-extensions pushes"
+echo "  PASS: fork-extensions pushes run Fork Checks"
 
 # Inside the app's checkout the runner takes the app's machine hold. These cases
 # need the app's library, so a fork checked out on its own skips them; inside an

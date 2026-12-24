@@ -74,7 +74,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
             )
 
             // The publication's base URL is used to make sure we can access the resources through the iframe with JavaScript.
-            issueMainFrameLoad {
+            issueMainFrameLoad(of: viewModel.publicationBaseURL.anyURL) {
                 webView.loadHTMLString(
                     wrapperPage,
                     baseURL: viewModel.publicationBaseURL.url
@@ -260,7 +260,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
             let result = try await EPUBLocatorCommandWatchdog.run(
                 until: EPUBLocatorOperationDeadline(expiringAt: deadline),
                 clock: stabilityBudget.clock
-            ) { [webView] in
+            ) { [webView, publicationStylesheetSources] in
                 try await webView.callAsyncJavaScript(
                     """
                     const absoluteDeadline = performance.now() + deadlineMilliseconds;
@@ -269,6 +269,8 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     const cappedWait = new Promise(resolve => {
                         setTimeout(() => resolve(false), Math.max(0, absoluteDeadline - performance.now()));
                     });
+                    // Defined once, in `Scripts/src/stylesheet-settlement.js`; the wrapper exposes it.
+                    const stylesheetSettled = link => spread.isStylesheetSettled(link, stylesheetSources);
                     const currentFramesAndDocuments = () => {
                         const frames = Array.from(document.querySelectorAll('iframe'));
                         const documents = frames.map(frame => frame.contentDocument);
@@ -283,7 +285,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                             loaded = currentFramesAndDocuments();
                             if (loaded && loaded.documents.every(child => {
                                 const links = Array.from(child.querySelectorAll('link[rel~="stylesheet"]'));
-                                return links.every(link => link.sheet !== null);
+                                return links.every(stylesheetSettled);
                             })) {
                                 break;
                             }
@@ -330,6 +332,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
                     """,
                     arguments: [
                         "deadlineMilliseconds": remainingMilliseconds,
+                        "stylesheetSources": Self.stylesheetSourcesArgument(publicationStylesheetSources),
                     ],
                     in: nil,
                     contentWorld: .page

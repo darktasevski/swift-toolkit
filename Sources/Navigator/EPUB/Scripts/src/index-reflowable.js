@@ -8,8 +8,11 @@
 
 import "./index";
 import "./anchor-tracking";
+import { isStylesheetSettled } from "./stylesheet-settlement";
 
 window.readium.isReflowable = true;
+// For the native stylesheet waits.
+window.readium.isStylesheetSettled = isStylesheetSettled;
 
 // Once `index-reflowable.js` is being executed, this means that the spread is
 // starting to load, so it's the right time to send out the `spreadLoadStarted`
