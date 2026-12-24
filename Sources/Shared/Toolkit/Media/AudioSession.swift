@@ -129,8 +129,8 @@ public final class AudioSession: AudioSessionManaging, Loggable {
 
     public func user(_ user: AudioSessionUser, didChangePlaying isPlaying: Bool) {
         let id = ObjectIdentifier(user)
-        // An unchanged value counts too: a start that fails reports not playing to a session that never
-        // heard it play, but that it turned on.
+        // A report that repeats the current value still acts: a start that fails reports not playing
+        // to a session it has just turned on.
         guard self.user?.id == id else {
             return
         }
