@@ -42,6 +42,7 @@ final class EnhancedAudioEngineTests: XCTestCase {
         let fixture = try await EngineFixture.playing()
         fixture.engine.pause()
         try await fixture.engine.load(silence(sampleRate: 44100, channels: 2), originalFileURL: nil)
+        await fixture.engine.seek(to: 10)
 
         fixture.engine.play()
 
@@ -49,7 +50,7 @@ final class EnhancedAudioEngineTests: XCTestCase {
         let format = player.outputFormat(forBus: 0)
         XCTAssertEqual(format.sampleRate, 44100)
         XCTAssertEqual(format.channelCount, 2)
-        try await fixture.assertPlays(from: 0)
+        try await fixture.assertPlays(from: 10)
     }
 
     private func silence(sampleRate: Double, channels: AVAudioChannelCount) throws -> AVURLAsset {

@@ -79,17 +79,22 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
     }
 
     /// The play made after a seek back is the positive control: the same navigator then starts the
-    /// session.
+    /// session and opens the output, which activates the session on a device.
     func testAPlayAtTheEndOfTheLastResourceStartsNoAudioSession() async throws {
         let audioSession = RecordingAudioSessionManager()
         let (navigator, delegate) = try await makeEnhancedNavigatorAtTheEnd(ofResource: 1, audioSession: audioSession)
         defer { navigator.close() }
+        let audioEngine = try XCTUnwrap(navigator.engine as? EnhancedAudioEngine).audioEngine
+        func hasOutput() -> Bool {
+            audioEngine.attachedNodes.contains { $0 is AVAudioOutputNode }
+        }
 
         navigator.play()
         try await waitUntil { delegate.finishCount > 0 }
         try await Task.sleep(nanoseconds: 300_000_000)
 
         XCTAssertEqual(audioSession.startCount, 0)
+        XCTAssertFalse(hasOutput())
         XCTAssertEqual(navigator.state, .paused)
 
         await navigator.seek(to: 0)
@@ -97,6 +102,7 @@ final class AudioNavigatorAudioSessionTests: XCTestCase {
         try await waitUntil { audioSession.playingChanges.contains(true) }
 
         XCTAssertEqual(audioSession.startCount, 1)
+        XCTAssertTrue(hasOutput())
     }
 
     /// The first play, heard to the end, is the positive control: it starts the session once.

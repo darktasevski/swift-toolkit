@@ -225,7 +225,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
 
     public func play() {
         guard let audioFile = currentAudioFile else { return }
-        // Before the audio engine starts, which can activate the audio session by itself.
+        // Before the nodes are connected and the audio engine starts, since either can activate the audio
+        // session by itself.
         guard !isAtEnd else {
             finishPlaying()
             return
@@ -549,9 +550,8 @@ public final class EnhancedAudioEngine: EnhancedAudioPlaybackEngine, Loggable {
         }
     }
 
-    /// Connects the nodes for the loaded file, at its first play instead of its load: reading
-    /// `mainMixerNode` opens the output, which activates the audio session by itself and stops other
-    /// apps' audio. Internal so a test can add to the graph before a play.
+    /// Connects the nodes in the loaded file's format, for a play and never a load: `mainMixerNode` opens
+    /// the output, which activates the audio session. Internal so a test can add to the graph.
     func connectGraphIfNeeded() {
         guard !isGraphConnected, let audioFile = currentAudioFile else { return }
         isGraphConnected = true
