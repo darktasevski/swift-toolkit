@@ -19,12 +19,7 @@ struct AVTTSEngineVoiceLookupTests {
         let lookup = RecordedLookup(cancelsCaller: true)
         let delegate = RecordingEngineDelegate()
         let engine = AVTTSEngine(delegate: delegate, synthesizer: FinishingSpeechSynthesizer(), lookUpVoice: lookup.run)
-        let speaking = Task {
-            await engine.speak(
-                TTSUtterance(text: "A sentence.", delay: 0, voiceOrLanguage: .right(Language(code: .bcp47("en-GB")))),
-                onSpeakRange: { _ in }
-            )
-        }
+        let speaking = Task { await engine.speak(utterance(.right(english)), onSpeakRange: { _ in }) }
         lookup.caller.withLock { $0 = speaking }
 
         _ = await speaking.value
@@ -33,19 +28,69 @@ struct AVTTSEngineVoiceLookupTests {
         #expect(delegate.utterances == 0)
     }
 
+    /// The caller is cancelled while the host decides, and the host admits speech all the same.
     @Test
-    func anUtteranceSpeaksWithTheVoiceItsLookupFound() async {
-        let voice = AVSpeechSynthesisVoice()
+    func anUtteranceCancelledWhileTheHostDecidesIsNotSpoken() async {
+        let caller = OSAllocatedUnfairLock<Task<Result<Void, TTSError>, Never>?>(uncheckedState: nil)
         let synthesizer = FinishingSpeechSynthesizer()
-        let engine = AVTTSEngine(synthesizer: synthesizer, lookUpVoice: { _ in voice })
+        let engine = AVTTSEngine(
+            synthesizer: synthesizer,
+            lookUpVoice: { _ in nil },
+            admitsSpeech: {
+                caller.withLock { $0?.cancel() }
+                return true
+            }
+        )
+        let speaking = Task { await engine.speak(utterance(.right(english)), onSpeakRange: { _ in }) }
+        caller.withLock { $0 = speaking }
 
-        _ = await engine.speak(
-            TTSUtterance(text: "A sentence.", delay: 0, voiceOrLanguage: .right(Language(code: .bcp47("en-GB")))),
-            onSpeakRange: { _ in }
+        _ = await speaking.value
+
+        #expect(synthesizer.spokenVoices.isEmpty)
+    }
+
+    /// The host stops admitting speech while the lookup runs, as an app lock does.
+    @Test
+    func anUtteranceRefusedAfterItsVoiceLookupIsNotSpoken() async {
+        let admits = OSAllocatedUnfairLock(initialState: true)
+        let synthesizer = FinishingSpeechSynthesizer()
+        let engine = AVTTSEngine(
+            synthesizer: synthesizer,
+            lookUpVoice: { _ in
+                admits.withLock { $0 = false }
+                return nil
+            },
+            admitsSpeech: { admits.withLock { $0 } }
         )
 
+        _ = await engine.speak(utterance(.right(english)), onSpeakRange: { _ in })
+
+        #expect(synthesizer.spokenVoices.isEmpty)
+    }
+
+    /// The voice the user chose is looked up by its identifier, not by its language.
+    @Test(arguments: [true, false])
+    func anUtteranceSpeaksWithTheVoiceItsLookupFound(isChosen: Bool) async {
+        let voice = AVSpeechSynthesisVoice()
+        let requests = OSAllocatedUnfairLock<[AVTTSEngine.VoiceRequest]>(initialState: [])
+        let synthesizer = FinishingSpeechSynthesizer()
+        let engine = AVTTSEngine(synthesizer: synthesizer, lookUpVoice: { request in
+            requests.withLock { $0.append(request) }
+            return voice
+        })
+        let chosen = TTSVoice(
+            identifier: "test.voice",
+            language: english,
+            name: "Test voice",
+            gender: .unspecified,
+            quality: nil
+        )
+
+        _ = await engine.speak(utterance(isChosen ? .left(chosen) : .right(english)), onSpeakRange: { _ in })
+
+        #expect(requests.withLock { $0 } == [isChosen ? .identifier("test.voice") : .language("en-GB")])
         #expect(synthesizer.spokenVoices.count == 1)
-        #expect(synthesizer.spokenVoices.first === voice)
+        #expect(synthesizer.spokenVoices.allSatisfy { $0 === voice })
     }
 
     @Test
@@ -57,6 +102,22 @@ struct AVTTSEngineVoiceLookupTests {
 
         #expect(voice == nil)
         #expect(lookup.calls == [.init(request: .identifier("test.voice"), onMainThread: false)])
+    }
+
+    @Test
+    func aSavedVoiceThatIsInstalledIsFound() async {
+        let installed = AVSpeechSynthesisVoice()
+        let engine = AVTTSEngine(synthesizer: FinishingSpeechSynthesizer(), lookUpVoice: { _ in installed })
+
+        let voice = await engine.voiceWithIdentifier("test.voice")
+
+        #expect(voice != nil)
+    }
+
+    private let english = Language(code: .bcp47("en-GB"))
+
+    private func utterance(_ voiceOrLanguage: Either<TTSVoice, Language>) -> TTSUtterance {
+        TTSUtterance(text: "A sentence.", delay: 0, voiceOrLanguage: voiceOrLanguage)
     }
 }
 

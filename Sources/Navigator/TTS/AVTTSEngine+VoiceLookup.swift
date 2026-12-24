@@ -45,8 +45,10 @@ extension AVTTSEngine {
         }
     }
 
+    /// Shared by every engine, so lookups stuck on the daemon hold one thread, not one each.
     private nonisolated static let voiceLookupQueue = DispatchQueue(
         label: "org.readium.swift-toolkit.navigator.AVTTSEngine.voiceLookup",
-        qos: .userInitiated
+        qos: .userInitiated,
+        autoreleaseFrequency: .workItem
     )
 }

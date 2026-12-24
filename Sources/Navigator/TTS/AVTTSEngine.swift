@@ -41,22 +41,37 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
     /// Waits on the speech daemon, so only `findVoice(_:)` calls it.
     let lookUpVoice: VoiceLookup
 
+    private let admitsSpeech: @MainActor () async -> Bool
+
     /// Creates a new `AVTTSEngine` instance.
+    ///
+    /// - Parameter admitsSpeech: Asked before each utterance, once its voice is found and just before
+    ///   it is spoken. An utterance it refuses is not spoken, but `speak` still returns a success: a
+    ///   host that refuses also pauses or stops the synthesizer, which would otherwise move on to the
+    ///   next utterance.
     public convenience init(
-        delegate: AVTTSEngineDelegate? = nil
+        delegate: AVTTSEngineDelegate? = nil,
+        admitsSpeech: @escaping @MainActor () async -> Bool = { true }
     ) {
-        self.init(delegate: delegate, synthesizer: AVSpeechSynthesizer(), lookUpVoice: Self.systemVoice)
+        self.init(
+            delegate: delegate,
+            synthesizer: AVSpeechSynthesizer(),
+            lookUpVoice: Self.systemVoice,
+            admitsSpeech: admitsSpeech
+        )
     }
 
     /// Internal so a test can stand in for the system synthesizer and its voices.
     init(
         delegate: AVTTSEngineDelegate? = nil,
         synthesizer: AVSpeechSynthesizer,
-        lookUpVoice: @escaping VoiceLookup
+        lookUpVoice: @escaping VoiceLookup,
+        admitsSpeech: @escaping @MainActor () async -> Bool = { true }
     ) {
         self.delegate = delegate
         self.synthesizer = synthesizer
         self.lookUpVoice = lookUpVoice
+        self.admitsSpeech = admitsSpeech
 
         super.init()
         synthesizer.delegate = self
@@ -95,8 +110,9 @@ public class AVTTSEngine: NSObject, TTSEngine, Loggable {
             return .success(())
         }
         let voice = await findVoice(VoiceRequest(utterance.voiceOrLanguage))
-        // Stopped or superseded while the lookup waited.
-        guard !_Concurrency.Task.isCancelled else {
+        // The lookup can take minutes, so the host is asked after it, and nothing below suspends
+        // before the utterance is handed over. The task may have been cancelled meanwhile, too.
+        guard await admitsSpeech(), !_Concurrency.Task.isCancelled else {
             return .success(())
         }
         let task = Task(
