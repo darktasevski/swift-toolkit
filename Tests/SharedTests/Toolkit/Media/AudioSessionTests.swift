@@ -215,8 +215,8 @@ struct AudioSessionTests {
     }
 
     /// A start that fails in the background, then a retry on the same main-actor turn: the failure's
-    /// report must not end the session the retry turned on. The wait gives a late report time to land.
-    @Test func aReportFromAFailedStartLeavesTheNextStartActive() async throws {
+    /// report has ended the first session before the retry turns on another.
+    @Test func aReportFromAFailedStartLeavesTheNextStartActive() {
         let session = AudioSession()
         session.isApplicationActive = { false }
         let user = SessionUser()
@@ -226,9 +226,50 @@ struct AudioSessionTests {
 
         session.start(with: user, isPlaying: false)
 
-        try await Task.sleep(nanoseconds: 300_000_000)
         #expect(session.isSessionStarted)
         #expect(session.activations == 2, "the report ended the first start's session, before the retry")
+    }
+
+    /// Read-aloud paused in the background resumes with this report alone, without a `start`.
+    @Test func aPlayingReportActivatesASessionEndedInTheBackground() throws {
+        let session = AudioSession()
+        session.isApplicationActive = { false }
+        let user = SessionUser()
+        defer { session.end(for: user) }
+        session.start(with: user, isPlaying: false)
+        session.user(user, didChangePlaying: false)
+        try #require(!session.isSessionStarted)
+
+        session.user(user, didChangePlaying: true)
+
+        #expect(session.isSessionStarted)
+    }
+
+    @Test func goingToTheBackgroundWhilePlayingKeepsTheSession() {
+        let session = AudioSession()
+        let user = SessionUser()
+        defer { session.end(for: user) }
+        session.start(with: user, isPlaying: false)
+        session.user(user, didChangePlaying: true)
+
+        session.appDidEnterBackground()
+
+        #expect(session.isSessionStarted)
+    }
+
+    /// A pause that arrives after another user took the session over says nothing about that user.
+    @Test func aReportFromAnEarlierUserKeepsTheSession() {
+        let session = AudioSession()
+        session.isApplicationActive = { false }
+        let earlier = SessionUser()
+        let user = SessionUser()
+        defer { session.end(for: user) }
+        session.start(with: earlier, isPlaying: false)
+        session.start(with: user, isPlaying: false)
+
+        session.user(earlier, didChangePlaying: false)
+
+        #expect(session.isSessionStarted)
     }
 }
 
