@@ -333,12 +333,7 @@ public class ContentSequence: AsyncSequence {
         }
 
         public func next() async -> ContentElement? {
-            do {
-                return try await iterator.next()
-            } catch {
-                log(.warning, error)
-                return await next()
-            }
+            await iterator.nextReadable { log(.warning, $0) }
         }
     }
 }

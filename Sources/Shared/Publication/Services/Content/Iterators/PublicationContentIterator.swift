@@ -34,6 +34,9 @@ public class PublicationContentIterator: ContentIterator, Loggable {
     private var startLocator: Locator?
     private var _currentIterator: IndexedIterator?
 
+    /// Index of the resource in which the last read threw.
+    private var failedIndex: Int?
+
     /// List of `ResourceContentIteratorFactory` which will be used to create the iterator for each resource. The
     /// factories are tried in order until there's a match.
     private let resourceContentIteratorFactories: [ResourceContentIteratorFactory]
@@ -60,7 +63,7 @@ public class PublicationContentIterator: ContentIterator, Loggable {
         guard let current = await currentIterator() else {
             return nil
         }
-        if let content = try await current.iterator.next(direction) {
+        if let content = try await read(current, { try await $0.next(direction) }) {
             return content
         }
 
@@ -68,9 +71,9 @@ public class PublicationContentIterator: ContentIterator, Loggable {
         while let entered = await nextIterator(direction, fromIndex: index) {
             // An iterator opened at the end of its resource stands before the last element, so
             // `previous()` alone would pass over it.
-            var content = try await entered.iterator.next()
+            var content = try await read(entered) { try await $0.next() }
             if content == nil, direction == .backward {
-                content = try await entered.iterator.previous()
+                content = try await read(entered) { try await $0.previous() }
             }
             if let content {
                 _currentIterator = entered
@@ -79,6 +82,33 @@ public class PublicationContentIterator: ContentIterator, Loggable {
             index = entered.index
         }
         return nil
+    }
+
+    /// Reads from a resource's iterator, noting the resource when that throws.
+    private func read(
+        _ iterator: IndexedIterator,
+        _ body: (ContentIterator) async throws -> ContentElement?
+    ) async throws -> ContentElement? {
+        failedIndex = nil
+        do {
+            return try await body(iterator.iterator)
+        } catch {
+            failedIndex = iterator.index
+            throw error
+        }
+    }
+
+    /// Moves onto the resource in which the last read threw, as if it had no elements, so that the
+    /// next read goes on beyond it.
+    ///
+    /// - Returns: Whether the last read threw.
+    func passOverFailedResource() -> Bool {
+        guard let index = failedIndex else {
+            return false
+        }
+        failedIndex = nil
+        _currentIterator = (index: index, iterator: EmptyContentIterator())
+        return true
     }
 
     /// Returns the `ContentIterator` for the current `Resource` in the reading order.
@@ -146,6 +176,41 @@ public class PublicationContentIterator: ContentIterator, Loggable {
                 )
             }
             .map { IndexedIterator(index: index, iterator: $0) }
+    }
+}
+
+extension ContentIterator {
+    /// Returns the next element, passing over the resources that cannot be read, or `nil` at the end or
+    /// after an error in a cancelled task.
+    ///
+    /// An iterator that cannot pass over a resource ends at its first error: it may throw the same one
+    /// forever.
+    func nextReadable(onError: (Error) -> Void) async -> ContentElement? {
+        while true {
+            do {
+                return try await next()
+            } catch {
+                onError(error)
+                guard
+                    !Task.isCancelled,
+                    let iterator = self as? PublicationContentIterator,
+                    iterator.passOverFailedResource()
+                else {
+                    return nil
+                }
+            }
+        }
+    }
+}
+
+/// Stands for a resource that was passed over.
+private final class EmptyContentIterator: ContentIterator {
+    func next() async throws -> ContentElement? {
+        nil
+    }
+
+    func previous() async throws -> ContentElement? {
+        nil
     }
 }
 
