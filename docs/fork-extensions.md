@@ -329,9 +329,8 @@ synchronous, and the navigator and the synthesizer end their sessions from an `i
 `AudioNavigator.play()` starts the engine in a task, and `pause()` did not cancel it. Three starts
 come from the navigator itself and pass through no host control: the restart after a seek or a
 jump made while playing, and the advance to the next resource. A host that silenced the engine
-(the Reader app's App Lock playback hold) was undone by a start already issued, which ran on the
-next main-actor turn. A pause tapped while a first play was still loading was lost the same way.
-Design record: [§ D6 of the App Lock design in the host repository](../../docs/superpowers/specs/2026-10-27-catalyst-app-lock-design.md#d6-audio-while-locked-root-r5).
+was undone by a start already issued, which ran on the next main-actor turn. A pause tapped while
+a first play was still loading was lost the same way.
 
 ### Modified upstream files
 

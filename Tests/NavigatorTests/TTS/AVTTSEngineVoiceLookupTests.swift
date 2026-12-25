@@ -49,7 +49,7 @@ struct AVTTSEngineVoiceLookupTests {
         #expect(synthesizer.spokenVoices.isEmpty)
     }
 
-    /// The host stops admitting speech while the lookup runs, as an app lock does.
+    /// The host stops admitting speech while the lookup runs.
     @Test
     func anUtteranceRefusedAfterItsVoiceLookupIsNotSpoken() async {
         let admits = OSAllocatedUnfairLock(initialState: true)
