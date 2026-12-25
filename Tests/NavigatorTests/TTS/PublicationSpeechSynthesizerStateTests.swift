@@ -100,6 +100,72 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         engine.release()
     }
 
+    /// The saved voice is looked up before the utterance is spoken, and speaks it.
+    func testTheSavedVoiceSpeaksOnceItsLookupAnswers() async throws {
+        let engine = SlowVoiceTTSEngine()
+        let (synthesizer, _) = try makeSynthesizer(engine)
+        synthesizer.config.voiceIdentifier = SlowVoiceTTSEngine.voice.identifier
+        synthesizer.start()
+        try await waitUntil("the saved voice is being looked up") { engine.isLookingUp }
+        XCTAssertEqual(engine.spokenVoices, [])
+
+        engine.answer()
+        try await waitUntil("the first utterance is being spoken") { !engine.spokenVoices.isEmpty }
+
+        XCTAssertEqual(engine.spokenVoices, [SlowVoiceTTSEngine.voice])
+    }
+
+    /// An utterance stopped while its voice is looked up never reaches the engine.
+    func testAnUtteranceStoppedDuringTheVoiceLookupNeverReachesTheEngine() async throws {
+        let engine = SlowVoiceTTSEngine()
+        let (synthesizer, _) = try makeSynthesizer(engine)
+        synthesizer.config.voiceIdentifier = SlowVoiceTTSEngine.voice.identifier
+        synthesizer.start()
+        try await waitUntil("the saved voice is being looked up") { engine.isLookingUp }
+
+        synthesizer.stop()
+        engine.answer()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(engine.spokenVoices, [])
+        XCTAssertEqual(synthesizer.state, .stopped)
+    }
+
+    /// The voice lookup of the utterance a skip leaves holds the skip's own up. A pause meanwhile keeps
+    /// the utterance skipped to, so a resume loses none.
+    func testAPauseAfterASkipDuringTheVoiceLookupKeepsTheUtteranceSkippedTo() async throws {
+        let engine = SlowVoiceTTSEngine()
+        let (synthesizer, _) = try makeSynthesizer(engine)
+        synthesizer.config.voiceIdentifier = SlowVoiceTTSEngine.voice.identifier
+        synthesizer.start()
+        try await waitUntil("the saved voice is being looked up") { engine.isLookingUp }
+
+        synthesizer.next()
+        synthesizer.pause()
+        synthesizer.resume()
+        engine.answer()
+        try await waitUntil("an utterance is being spoken") { !engine.spokenTexts.isEmpty }
+
+        XCTAssertEqual(engine.spokenTexts, [Self.sentences[1]])
+    }
+
+    /// A resume that finds nothing paused, as after a skip that already plays, interrupts nothing.
+    func testAResumeAfterASkipStillSpeaksTheUtteranceSkippedTo() async throws {
+        let engine = SlowVoiceTTSEngine()
+        let (synthesizer, _) = try makeSynthesizer(engine)
+        synthesizer.config.voiceIdentifier = SlowVoiceTTSEngine.voice.identifier
+        synthesizer.start()
+        try await waitUntil("the saved voice is being looked up") { engine.isLookingUp }
+
+        synthesizer.pause()
+        synthesizer.next()
+        synthesizer.resume()
+        engine.answer()
+        try await waitUntil("an utterance is being spoken") { !engine.spokenTexts.isEmpty }
+
+        XCTAssertEqual(engine.spokenTexts, [Self.sentences[1]])
+    }
+
     private func makeSynthesizer(
         _ engine: TTSEngine,
         html: String = "<p>\(PublicationSpeechSynthesizerStateTests.sentences.joined(separator: " "))</p>"
@@ -198,6 +264,56 @@ private final class StubbornTTSEngine: TTSEngine {
         started += 1
         utterances.append(utterance.text)
         await withCheckedContinuation { waiting.append($0) }
+        return .success(())
+    }
+}
+
+/// Finds its one voice only when the test answers the lookup, and records the text and voice of each
+/// utterance it is asked to speak.
+@MainActor
+private final class SlowVoiceTTSEngine: TTSEngine {
+    static let voice = TTSVoice(
+        identifier: "test.voice.en",
+        language: Language(code: .bcp47("en")),
+        name: "Test voice",
+        gender: .unspecified,
+        quality: nil
+    )
+
+    private(set) var spokenTexts: [String] = []
+    private(set) var spokenVoices: [TTSVoice?] = []
+    private var lookup: CheckedContinuation<Void, Never>?
+
+    var isLookingUp: Bool {
+        lookup != nil
+    }
+
+    var availableVoices: [TTSVoice] {
+        []
+    }
+
+    func answer() {
+        lookup?.resume()
+        lookup = nil
+    }
+
+    func voiceWithIdentifier(_: String) async -> TTSVoice? {
+        await withCheckedContinuation { lookup = $0 }
+        return Self.voice
+    }
+
+    func speak(
+        _ utterance: TTSUtterance,
+        onSpeakRange _: @escaping (Range<String.Index>) -> Void
+    ) async -> Result<Void, TTSError> {
+        spokenTexts.append(utterance.text)
+        if case let .left(voice) = utterance.voiceOrLanguage {
+            spokenVoices.append(voice)
+        } else {
+            spokenVoices.append(nil)
+        }
+        let (held, _) = AsyncStream<Never>.makeStream()
+        for await _ in held {}
         return .success(())
     }
 }

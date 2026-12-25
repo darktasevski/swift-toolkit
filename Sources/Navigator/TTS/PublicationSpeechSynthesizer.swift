@@ -180,10 +180,12 @@ public class PublicationSpeechSynthesizer: Loggable {
     /// Returns the first voice with the given `identifier` supported by the TTS `engine`.
     ///
     /// This can be used to restore the user selected voice after storing it in the user defaults.
-    public func voiceWithIdentifier(_ identifier: String) -> TTSVoice? {
-        let voice = lastUsedVoice.takeIf { $0.identifier == identifier }
-            ?? engine.voiceWithIdentifier(identifier)
-
+    /// Asynchronous because finding a voice can wait on another process.
+    public func voiceWithIdentifier(_ identifier: String) async -> TTSVoice? {
+        if let voice = lastUsedVoice, voice.identifier == identifier {
+            return voice
+        }
+        let voice = await engine.voiceWithIdentifier(identifier)
         lastUsedVoice = voice
         return voice
     }
@@ -225,7 +227,6 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     /// Resumes an utterance interrupted with `pause()`.
     public func resume() {
-        currentTask?.cancel()
         if case let .paused(utterance) = state {
             replaceTask { await self.play(utterance) }
         }
@@ -255,6 +256,9 @@ public class PublicationSpeechSynthesizer: Loggable {
     private func skip(_ direction: Direction) {
         currentTask?.cancel()
         if let utterance = utterances.next(direction) {
+            // Reported before the task it replaces returns, which a voice lookup can hold up: a pause
+            // meanwhile keeps the utterance the cursor is on.
+            report(utterance)
             replaceTask { await self.play(utterance) }
         } else {
             replaceTask { await self.playNextUtterance(direction) }
@@ -299,22 +303,35 @@ public class PublicationSpeechSynthesizer: Loggable {
         await play(utterance)
     }
 
+    /// Reports `utterance` as the one playing, once, with the audio session on before that.
+    private func report(_ utterance: Utterance) {
+        if owesSessionStart {
+            owesSessionStart = false
+            audioSession.start(with: audioSessionUser, isPlaying: false)
+        }
+        if state != .playing(utterance, range: nil) {
+            state = .playing(utterance, range: nil)
+        }
+    }
+
     /// Plays the given `utterance` with the TTS `engine`.
     private func play(_ utterance: Utterance) async {
         guard !Task.isCancelled else {
             return
         }
-        if owesSessionStart {
-            owesSessionStart = false
-            audioSession.start(with: audioSessionUser, isPlaying: false)
+        report(utterance)
+
+        let voiceOrLanguage = await voiceOrLanguage(for: utterance)
+        // A command that superseded this task during the voice lookup owns the engine now.
+        guard !Task.isCancelled else {
+            return
         }
-        state = .playing(utterance, range: nil)
 
         let result = await engine.speak(
             TTSUtterance(
                 text: utterance.text,
                 delay: 0,
-                voiceOrLanguage: voiceOrLanguage(for: utterance)
+                voiceOrLanguage: voiceOrLanguage
             ),
             onSpeakRange: { [weak self] range in
                 // A word boundary refines the utterance being played; one reported after a pause,
@@ -355,10 +372,11 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     /// Returns the user selected voice if it's compatible with the utterance language. Otherwise, falls back on
     /// the languages.
-    private func voiceOrLanguage(for utterance: Utterance) -> Either<TTSVoice, Language> {
-        if let voice = config.voiceIdentifier
-            .flatMap({ id in self.voiceWithIdentifier(id) })
-            .takeIf({ voice in utterance.language == nil || utterance.language?.removingRegion() == voice.language.removingRegion() })
+    private func voiceOrLanguage(for utterance: Utterance) async -> Either<TTSVoice, Language> {
+        if
+            let identifier = config.voiceIdentifier,
+            let voice = await voiceWithIdentifier(identifier),
+            utterance.language == nil || utterance.language?.removingRegion() == voice.language.removingRegion()
         {
             return .left(voice)
         } else {

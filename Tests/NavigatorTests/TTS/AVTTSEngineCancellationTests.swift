@@ -16,7 +16,7 @@ struct AVTTSEngineCancellationTests {
     @Test(arguments: [Command.pause, .stop])
     func speechStopsBeforeTheSessionHearsNotPlaying(command: Command) async throws {
         let events = Events()
-        let engine = AVTTSEngine(synthesizer: ScriptedSpeechSynthesizer(events: events))
+        let engine = AVTTSEngine(synthesizer: ScriptedSpeechSynthesizer(events: events), lookUpVoice: { _ in nil })
         let synthesizer = try #require(PublicationSpeechSynthesizer(
             publication: makePublication(),
             audioSession: RecordingAudioSession(events: events),
