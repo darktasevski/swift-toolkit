@@ -55,7 +55,7 @@ public class PublicationContentIterator: ContentIterator, Loggable {
     /// Returns the next element in the given `direction`, in the current resource or beyond it.
     ///
     /// A resource becomes the current one only once it has returned an element, so running off the
-    /// publication, or failing to read a resource, leaves the iterator on the element it was on.
+    /// publication, or a read that throws, leaves the iterator on the element it was on.
     private func next(_ direction: Direction) async throws -> ContentElement? {
         guard let current = await currentIterator() else {
             return nil

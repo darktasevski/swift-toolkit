@@ -311,8 +311,8 @@ public class PublicationSpeechSynthesizer: Loggable {
     /// Utterances for the current publication `ContentElement` item.
     private var utterances: CursorList<Utterance> = CursorList()
 
-    /// The side of the element in `utterances` that the iterator is on, when it has moved over
-    /// elements with nothing to speak and found no other. `nil` when it is on that element.
+    /// The side of the element in `utterances` that the iterator is on, after moving over elements
+    /// with nothing to speak. `nil` when it is on that element.
     private var iteratorOverrun: Direction?
 
     /// Moves asked for and not made yet, oldest first. `state` keeps the utterance they leave, and
@@ -462,8 +462,8 @@ public class PublicationSpeechSynthesizer: Loggable {
     /// A task cancelled meanwhile still stores them, since the iterator has moved on to that item, and
     /// gets `false`: the move is the next task's to make.
     ///
-    /// A load that finds nothing keeps `utterances`, and the next one the other way passes over their
-    /// element.
+    /// A load that finds only elements with nothing to speak keeps `utterances`, and the next one the
+    /// other way passes over their element.
     private func loadNextUtterances(_ direction: Direction) async -> Bool {
         do {
             let iterator = publicationIterator

@@ -85,7 +85,7 @@ struct PublicationContentIteratorTests {
         #expect(try await text(of: iterator.previous()) == "one")
     }
 
-    /// A resource that cannot be read ahead does not cut off the elements already reached.
+    /// A read that throws on the next resource does not cut off the elements already reached.
     @Test func failingToEnterAResourceKeepsThePosition() async throws {
         let iterator = makeIterator(["<p>one</p><p>two</p>", nil])
         for _ in 0 ..< 2 {

@@ -634,8 +634,7 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         )
     }
 
-    /// The images between two paragraphs are passed over in both directions, before and after a
-    /// skip off the beginning.
+    /// A skip off the beginning leaves the images between paragraphs to be passed over, both ways.
     func testASkipBackOverALeadingImageStillPassesOverTheImagesBetweenParagraphs() async throws {
         try await assertSkipsBackOffTheBeginningChangeNothing(
             resources: [Self.sentences.map { "\(Self.image)\(Self.image)<p>\($0)</p>" }.joined()]
@@ -695,6 +694,85 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         try await waitUntil("the skips have ended") { delegate.states.last == .stopped || engine.started > 1 }
 
         XCTAssertEqual(engine.utterances, [Self.sentences[0]])
+    }
+
+    /// The second of two skips off the same end finds nothing either.
+    func testTwoSkipsOffTheSameEndLeaveTheTextNextToIt() async throws {
+        try await assertSkips(
+            [
+                (.next, nil), (.next, nil), (.previous, 1), (.previous, 0),
+                (.previous, nil), (.previous, nil), (.next, 1), (.next, 2),
+            ],
+            from: 2,
+            resources: [Self.image + Self.oneSentenceParagraphs + Self.image]
+        )
+    }
+
+    /// Reading on to the end by itself passes over the trailing image too.
+    func testASkipBackAfterTheAdvanceRanOverATrailingImageSpeaksThePreviousUtterance() async throws {
+        let engine = StubbornTTSEngine()
+        let (synthesizer, delegate) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs + Self.image)
+        synthesizer.start()
+        for index in Self.sentences.indices {
+            try await waitUntil("sentence \(index) is being spoken") { engine.started > index }
+            engine.release()
+        }
+        try await waitUntil("the publication has ended") { delegate.states.last == .stopped }
+
+        synthesizer.previous()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 4 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 2, 1].map { Self.sentences[$0] })
+        synthesizer.stop()
+        engine.release()
+    }
+
+    /// The advance finds only the image, so there is nothing to take back.
+    func testASkipBackWhileTheAdvanceLoadsATrailingImageMovesOneUtterance() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs + Self.image, gate: gate)
+        synthesizer.start()
+        for index in 0 ..< 2 {
+            try await waitUntil("sentence \(index) is being spoken") { engine.started > index }
+            engine.release()
+        }
+        try await waitUntil("the last sentence is being spoken") { engine.started >= 3 }
+
+        gate.close()
+        engine.release()
+        try await waitUntil("the image is loading") { gate.isHolding }
+        synthesizer.previous()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 4 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 2, 1].map { Self.sentences[$0] })
+        synthesizer.stop()
+        engine.release()
+    }
+
+    /// The second skip interrupts the first one as it comes back over the last paragraph.
+    func testASecondSkipBackDuringTheReturnFromATrailingImageMovesTwoUtterances() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, delegate) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs + Self.image, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first sentence is being spoken") { engine.started >= 1 }
+        for started in 2 ... 3 {
+            synthesizer.next()
+            try await waitUntil("the next sentence is being spoken") { engine.started >= started }
+        }
+        synthesizer.next()
+        try await waitUntil("the skip has found nothing") { delegate.states.last == .stopped }
+
+        gate.close()
+        synthesizer.previous()
+        try await waitUntil("the last paragraph is loading again") { gate.isHolding }
+        synthesizer.previous()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 4 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 2, 0].map { Self.sentences[$0] })
     }
 
     /// The skip off the beginning is made in two parts, on either side of the pause.
@@ -811,6 +889,7 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
             var expected = Array(0 ... start)
             for (skip, sentence) in skips {
                 let started = engine.started
+                let stops = delegate.stops
                 switch skip {
                 case .previous: synthesizer.previous()
                 case .next: synthesizer.next()
@@ -819,7 +898,7 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
                     expected.append(sentence)
                     try await waitUntil("the skip leads to a sentence") { engine.started > started }
                 } else if waitsForTheStop {
-                    try await waitUntil("the skip has found nothing") { delegate.states.last == .stopped }
+                    try await waitUntil("the skip has found nothing") { delegate.stops > stops }
                 }
             }
 
@@ -1077,6 +1156,10 @@ private final class SlowVoiceTTSEngine: TTSEngine {
 @MainActor
 private final class RecordingSynthesizerDelegate: PublicationSpeechSynthesizerDelegate {
     private(set) var states: [PublicationSpeechSynthesizer.State] = []
+
+    var stops: Int {
+        states.filter { $0 == .stopped }.count
+    }
 
     func publicationSpeechSynthesizer(
         _: PublicationSpeechSynthesizer,
