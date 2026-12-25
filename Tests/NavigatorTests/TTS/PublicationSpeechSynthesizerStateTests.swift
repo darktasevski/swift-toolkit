@@ -231,6 +231,116 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         engine.release()
     }
 
+    /// A skip counts from the utterance reported last, so the advance it overtakes is not a second move.
+    func testASkipWhileTheNextParagraphLoadsByItselfSpeaksThatParagraph() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first utterance is being spoken") { engine.started >= 1 }
+
+        gate.close()
+        engine.release()
+        try await waitUntil("the synthesizer is looking for the next paragraph") { gate.isHolding }
+        synthesizer.next()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [0, 1].map { Self.sentences[$0] })
+        synthesizer.stop()
+        engine.release()
+    }
+
+    /// Only the first skip takes the place of the advance.
+    func testTwoSkipsWhileTheNextParagraphLoadsByItselfMoveTwoUtterances() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first utterance is being spoken") { engine.started >= 1 }
+
+        gate.close()
+        engine.release()
+        try await waitUntil("the synthesizer is looking for the next paragraph") { gate.isHolding }
+        synthesizer.next()
+        synthesizer.next()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [0, 2].map { Self.sentences[$0] })
+        synthesizer.stop()
+        engine.release()
+    }
+
+    /// The utterance that just ended is not repeated.
+    func testASkipBackWhileTheNextParagraphLoadsByItselfSpeaksTheUtteranceBeforeTheOneThatEnded() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first utterance is being spoken") { engine.started >= 1 }
+        engine.release()
+        try await waitUntil("the second utterance is being spoken") { engine.started >= 2 }
+
+        gate.close()
+        engine.release()
+        try await waitUntil("the synthesizer is looking for the next paragraph") { gate.isHolding }
+        synthesizer.previous()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 3 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 0].map { Self.sentences[$0] })
+        synthesizer.stop()
+        engine.release()
+    }
+
+    /// A skip back and its take-back return to the utterance that just ended.
+    func testASkipBackTakenBackWhileTheNextParagraphLoadsByItselfReturnsToTheUtteranceThatEnded() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first utterance is being spoken") { engine.started >= 1 }
+        engine.release()
+        try await waitUntil("the second utterance is being spoken") { engine.started >= 2 }
+
+        gate.close()
+        engine.release()
+        try await waitUntil("the synthesizer is looking for the next paragraph") { gate.isHolding }
+        synthesizer.previous()
+        synthesizer.next()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 3 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 1].map { Self.sentences[$0] })
+        synthesizer.stop()
+        engine.release()
+    }
+
+    /// The advance finds nothing at the end, so there is nothing to take back.
+    func testASkipBackWhileTheAdvanceLooksPastTheEndMovesOneUtterance() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: "<p>\(Self.sentences.joined(separator: " "))</p>", gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first utterance is being spoken") { engine.started >= 1 }
+        engine.release()
+        try await waitUntil("the second utterance is being spoken") { engine.started >= 2 }
+        engine.release()
+        try await waitUntil("the last utterance is being spoken") { engine.started >= 3 }
+
+        gate.close()
+        engine.release()
+        try await waitUntil("the synthesizer is looking for the next paragraph") { gate.isHolding }
+        synthesizer.previous()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 4 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 2, 1].map { Self.sentences[$0] })
+        synthesizer.stop()
+        engine.release()
+    }
+
     /// The load the second skip interrupts counts for the first one.
     func testASecondSkipWhileAParagraphLoadsMovesTwoUtterances() async throws {
         let engine = HeldTTSEngine()

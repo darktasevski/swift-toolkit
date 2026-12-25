@@ -203,7 +203,7 @@ public class PublicationSpeechSynthesizer: Loggable {
         currentTask?.cancel()
         publicationIterator = publication.content(from: startLocator)?.iterator()
         self.startLocator = startLocator
-        pendingMoves.append(.forward)
+        pendingMoves.append(.step(.forward))
         replaceTask { await self.finishMovesAndPlay() }
     }
 
@@ -261,6 +261,9 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     /// Moves the cursor now when the utterance is already loaded, and otherwise adds a pending move,
     /// so each skip moves one utterance even when the next skip supersedes its playback.
+    ///
+    /// A skip counts from the utterance in `state`, which the automatic advance leaves only once it
+    /// has loaded the next one.
     private func skip(_ direction: Direction) {
         currentTask?.cancel()
         if pendingMoves.isEmpty, let utterance = utterances.next(direction) {
@@ -269,7 +272,14 @@ public class PublicationSpeechSynthesizer: Loggable {
             report(utterance)
             replaceTask { await self.play(utterance) }
         } else {
-            pendingMoves.append(direction)
+            if pendingMoves != [.advance] {
+                pendingMoves.append(.step(direction))
+            } else if direction == .forward {
+                pendingMoves = [.step(.forward)]
+            } else {
+                // The advance may have moved the iterator already, so it is made, then taken back.
+                pendingMoves += [.takeBackAdvance, .step(.backward)]
+            }
             replaceTask { await self.finishMovesAndPlay() }
         }
     }
@@ -302,7 +312,24 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     /// Moves asked for and not made yet, oldest first. `state` keeps the utterance they leave, and
     /// a task that is superseded leaves them to the next one.
-    private var pendingMoves: [Direction] = []
+    private var pendingMoves: [Move] = []
+
+    private enum Move: Equatable {
+        /// A start or a skip.
+        case step(Direction)
+        /// The move to the next utterance once one was spoken to its end.
+        case advance
+        /// Returns to the utterance the advance left, if the advance found another one.
+        case takeBackAdvance
+
+        var direction: Direction {
+            switch self {
+            case let .step(direction): return direction
+            case .advance: return .forward
+            case .takeBackAdvance: return .backward
+            }
+        }
+    }
 
     /// Where `start(from:)` asked to start, until the first utterances are loaded.
     private var startLocator: Locator?
@@ -311,13 +338,16 @@ public class PublicationSpeechSynthesizer: Loggable {
     /// off the publication. A move that runs off leaves the cursor in place for the next one.
     private func finishMovesAndPlay() async {
         var landed: Utterance?
-        while let direction = pendingMoves.first {
-            landed = await nextUtterance(direction)
+        while let move = pendingMoves.first {
+            landed = await nextUtterance(move.direction)
             // A command that superseded this task owns the state now.
             guard !Task.isCancelled else {
                 return
             }
             pendingMoves.removeFirst()
+            if landed == nil, move == .advance, pendingMoves.first == .takeBackAdvance {
+                pendingMoves.removeFirst()
+            }
         }
         if let landed {
             await play(landed)
@@ -386,7 +416,7 @@ public class PublicationSpeechSynthesizer: Loggable {
 
         switch result {
         case .success:
-            pendingMoves.append(.forward)
+            pendingMoves.append(.advance)
             await finishMovesAndPlay()
         case let .failure(error):
             state = .paused(utterance)
