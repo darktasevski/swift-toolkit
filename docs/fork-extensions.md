@@ -609,6 +609,28 @@ chapter served to the page.
 
 Upstreamable: yes, both edits stand alone.
 
+## Reading a whole publication passes over what cannot be read
+
+`ContentSequence.Iterator.next()` and `ContentSearchService`'s `rawNextElement()` read again after any
+error. `PublicationContentIterator` keeps its position when a read throws, so with a resource that can
+never be read, `Content.elements()`, `Content.text()` and a search did not end. Both now try such a
+resource once, log the error and go on with the next one. Read Aloud does not pass over a resource: it
+calls the iterator itself, which still throws at each attempt.
+
+### Modified upstream files
+
+| Path | Change | Upstream-PR-ready? |
+| --- | --- | --- |
+| `Sources/Shared/Publication/Services/Content/Iterators/PublicationContentIterator.swift` | The iterator notes the resource a read threw in (`failedIndex`), and `passOverFailedResource()` moves onto that resource as if it were empty. `ContentIterator.nextReadable(onError:)` calls it after each error. It ends at the first error of an iterator of any other type, which may throw the same one forever, and at an error in a cancelled task. | Yes. |
+| `Sources/Shared/Publication/Services/Content/Content.swift`, `Sources/Shared/Publication/Services/Search/ContentSearchService.swift` | `ContentSequence.Iterator.next()` and `rawNextElement()` call `nextReadable(onError:)`. | Yes: upstream's `develop` has both loops. |
+
+### Tests
+
+| Path | Coverage |
+| --- | --- |
+| `Tests/SharedTests/Publication/Services/Content/UnreadableResourceTests.swift` (new) | With an unreadable resource first, in the middle, twice in a row or last, `elements()` and a search return everything in the others; a publication with nothing readable has no text; an iterator of another type ends at its error, and so does a cancelled task. A limit on failed reads keeps a regression from hanging the run. |
+| `Tests/SharedTests/Publication/Services/Content/Iterators/PublicationContentIteratorTests.swift` | A caller that reads again gets the error again. |
+
 ## Upstream-rebase guidance
 
 The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it takes 3.x releases and hotfixes as they ship, and adopting Readium 4.0 is its own piece of work at 4.0.0. When merging an upstream release tag into `fork-extensions`:
@@ -630,5 +652,6 @@ The fork follows upstream release tags, not `develop` (owner, 2026-10-18): it ta
 13. A merge that brings #808's audio-session half keeps what § Audio playback starts meet a gate needs from `AudioSession.swift`, `AudioNavigator.swift` and `PublicationSpeechSynthesizer.swift`: the session activates only from a start the gate admitted and before the engine plays, a play after a load that threw leaves it off, so does a play at the end of the last resource with an engine that answers `isAtEnd`, and so does a speech start with nothing to speak (`owesSessionStart`), an interruption ending only calls the user's `play()`, one interruption observer, an end that completes before it returns, and an unchanged not-playing report in the background that still ends the session, which upstream's `isPlaying` comparison drops. Upstream's `setActive(true)` at an interruption's end resumes audio the host has refused. `AudioSessionTests`, `AudioNavigatorStartTests`, `AudioNavigatorAudioSessionTests` and `PublicationSpeechSynthesizerAudioSessionTests` fail when one is lost, except a direct `setActive(true)` at an interruption's end, which no test sees.
 14. A 4.0 merge rewrites `OPFParser.splitResourcesAndReadingOrderLinks`' fallback block (no bitmap swap). Keep the `!readingOrderIds.contains(fallbackId)` condition on its fallback lookup and the `readingOrderIds` computed before the walk: upstream still consumes a fallback that is also a spine item. `OPFParserSpineFallbackTests.aFallbackTheSpineAlsoPlacesKeepsItsOwnPosition()` and `aBitmapFallbackTheSpineAlsoPlacesIsNotSwappedIn()` fail when it is lost.
 15. Keep the optional `>` in `HTMLElement`'s start pattern together with the check in `startTagRange(in:)`, which refuses an unclosed tag, and the optional attribute in `ReadiumCSS`'s `dirRegex`. `ReadiumCSSSearchTests` fails when one is lost.
+16. Keep `nextReadable(onError:)` in `ContentSequence.Iterator.next()` and `rawNextElement()`: upstream's loops read again after any error. `UnreadableResourceTests` fails when either comes back.
 
 If upstream introduces a `VisibleAnchorObservingNavigator`-equivalent API, this fork's protocol can be deleted and the class conformance can switch to upstream's. The host app's `Coordinator` already speaks via `(@MainActor @Sendable (String, String) -> Void)?` closures so the wire shape is upstream-agnostic.

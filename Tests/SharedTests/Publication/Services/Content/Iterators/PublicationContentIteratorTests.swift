@@ -99,6 +99,18 @@ struct PublicationContentIteratorTests {
         #expect(try await text(of: iterator.previous()) == "one")
     }
 
+    /// A caller that did not ask to pass over an unreadable resource hears of it at each attempt.
+    @Test func retryingAnUnreadableResourceThrowsAgain() async throws {
+        let iterator = makeIterator(["<p>one</p>", nil, "<p>two</p>"])
+        _ = try await iterator.next()
+
+        for _ in 0 ..< 2 {
+            await #expect(throws: (any Error).self) {
+                _ = try await iterator.next()
+            }
+        }
+    }
+
     /// An iterator opened at the end of a resource whose end has no content, such as a blank last
     /// PDF page, finds nothing ahead of it: the content is before it.
     @Test func iteratingBackwardIntoAResourceWithABlankEndReturnsItsLastElement() async throws {

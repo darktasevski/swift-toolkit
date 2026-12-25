@@ -284,18 +284,14 @@ private final class Iterator: SearchIterator, Loggable {
         return await rawNextElement()
     }
 
-    /// Advances the ContentIterator, returning `nil` only on exhaustion.
-    /// On error, logs the warning and retries so that a single failing element
-    /// does not truncate the rest of the search results.
+    /// Advances the ContentIterator, returning `nil` on exhaustion or cancellation.
+    /// On error, logs the warning and passes over the resource, so that one that
+    /// cannot be read does not truncate the rest of the search results.
     private func rawNextElement() async -> ContentElement? {
-        while !Task.isCancelled {
-            do {
-                return try await contentIterator.next()
-            } catch {
-                log(.warning, error)
-            }
+        guard !Task.isCancelled else {
+            return nil
         }
-        return nil
+        return await contentIterator.nextReadable { log(.warning, $0) }
     }
 
     // MARK: - Window management
