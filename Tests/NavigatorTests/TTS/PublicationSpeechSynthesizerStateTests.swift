@@ -10,8 +10,8 @@ import XCTest
 
 /// The synthesizer's state has one owner, the main actor, and its delegate hears each state as it
 /// is set. A notification deferred to a task read `state` when that task ran, on another thread,
-/// while `play()` could be writing it. A playback task that a later command superseded changes
-/// nothing, and the next one starts only once it has returned.
+/// while `play()` could be writing it. A playback task that a later command superseded changes no
+/// state and reaches no engine, and the next one starts only once it has returned.
 @MainActor
 final class PublicationSpeechSynthesizerStateTests: XCTestCase {
     func testTheDelegateHearsEachStateBeforeTheChangeReturns() async throws {
@@ -67,9 +67,9 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[2]])
     }
 
-    /// Two skips across a paragraph end load the next paragraph once: the skip the second one
-    /// superseded never advances the content iterator, so the next paragraph is spoken.
-    func testTwoSkipsAtAParagraphEndSpeakTheNextParagraph() async throws {
+    /// Two skips across a paragraph end load the next paragraph once and move two utterances, though
+    /// the second one superseded the first before its load.
+    func testTwoSkipsAtAParagraphEndMoveTwoUtterances() async throws {
         let engine = HeldTTSEngine()
         let (synthesizer, _) = try makeSynthesizer(engine, html: "<p>\(Self.sentences[0])</p><p>\(Self.sentences[1]) \(Self.sentences[2])</p>")
         synthesizer.start()
@@ -79,7 +79,7 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         synthesizer.next()
         try await waitUntil("the second paragraph is being spoken") { engine.started >= 2 }
 
-        XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[1]])
+        XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[2]])
     }
 
     /// A new command's utterance starts only once the engine has returned the one it interrupts,
@@ -166,12 +166,325 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         XCTAssertEqual(engine.spokenTexts, [Self.sentences[1]])
     }
 
+    /// A skip off the end of a paragraph waits for the voice lookup of the sentence it leaves. A
+    /// pause meanwhile keeps the skip, so a resume does not speak that sentence.
+    func testAPauseAfterASkipToTheNextParagraphDuringTheVoiceLookupKeepsTheSkip() async throws {
+        let engine = SlowVoiceTTSEngine()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs)
+        synthesizer.config.voiceIdentifier = SlowVoiceTTSEngine.voice.identifier
+        synthesizer.start()
+        try await waitUntil("the saved voice is being looked up") { engine.isLookingUp }
+
+        synthesizer.next()
+        synthesizer.pause()
+        synthesizer.resume()
+        engine.answer()
+        try await waitUntil("an utterance is being spoken") { !engine.spokenTexts.isEmpty }
+
+        XCTAssertEqual(engine.spokenTexts, [Self.sentences[1]])
+    }
+
+    /// A pause while the paragraph a skip leads to is loading keeps both the skip and the paragraph.
+    func testAPauseWhileASkipLoadsTheNextParagraphKeepsTheSkip() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, delegate) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+        guard case let .playing(first, range: nil) = synthesizer.state else {
+            return XCTFail("the synthesizer is not playing its first utterance: \(synthesizer.state)")
+        }
+
+        gate.close()
+        synthesizer.next()
+        engine.release()
+        try await waitUntil("the next paragraph is loading") { gate.isHolding }
+        synthesizer.pause()
+        XCTAssertEqual(delegate.states.last, .paused(first))
+        synthesizer.resume()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[1]])
+        synthesizer.stop()
+        engine.release()
+    }
+
+    /// The first paragraph was spoken to its end, so the resume goes on with the next one.
+    func testAPauseWhileTheNextParagraphLoadsByItselfResumesWithIt() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+
+        gate.close()
+        engine.release()
+        try await waitUntil("the next paragraph is loading") { gate.isHolding }
+        synthesizer.pause()
+        gate.open()
+        synthesizer.resume()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[1]])
+        synthesizer.stop()
+        engine.release()
+    }
+
+    /// The load the second skip interrupts counts for the first one.
+    func testASecondSkipWhileAParagraphLoadsMovesTwoUtterances() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(
+            engine,
+            html: "<p>\(Self.sentences[0])</p><p>\(Self.sentences[1]) \(Self.sentences[2])</p>",
+            gate: gate
+        )
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+
+        gate.close()
+        synthesizer.next()
+        try await waitUntil("the next paragraph is loading") { gate.isHolding }
+        synthesizer.next()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[2]])
+    }
+
+    func testASkipTakenBackWhileTheNextParagraphLoadsReturnsToTheUtteranceItLeft() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(
+            engine,
+            html: "<p>\(Self.sentences[0]) \(Self.sentences[1])</p><p>\(Self.sentences[2])</p>",
+            gate: gate
+        )
+        synthesizer.start()
+        try await waitUntil("the first sentence is being spoken") { engine.started >= 1 }
+        synthesizer.next()
+        try await waitUntil("the second sentence is being spoken") { engine.started >= 2 }
+
+        gate.close()
+        synthesizer.next()
+        try await waitUntil("the next paragraph is loading") { gate.isHolding }
+        synthesizer.previous()
+        gate.open()
+        try await waitUntil("the second sentence is being spoken again") { engine.started >= 3 }
+        synthesizer.pause()
+        synthesizer.resume()
+        try await waitUntil("the second sentence is resumed") { engine.started >= 4 }
+        synthesizer.next()
+        try await waitUntil("the next paragraph is being spoken") { engine.started >= 5 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 1, 1, 2].map { Self.sentences[$0] })
+    }
+
+    /// The previous paragraph's load moves the content iterator back: playback must not go through
+    /// the current paragraph a second time once it ends.
+    func testASkipBackTakenBackWhileItLoadsDoesNotRepeatTheParagraph() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, delegate) = try makeSynthesizer(
+            engine,
+            html: "<p>\(Self.sentences[0])</p><p>\(Self.sentences[1]) \(Self.sentences[2])</p>",
+            gate: gate
+        )
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+        synthesizer.next()
+        try await waitUntil("the second paragraph is being spoken") { engine.started >= 2 }
+
+        gate.close()
+        synthesizer.previous()
+        try await waitUntil("the previous paragraph is loading") { gate.isHolding }
+        synthesizer.next()
+        gate.open()
+        try await waitUntil("the second paragraph is being spoken again") { engine.started >= 3 }
+        synthesizer.next()
+        try await waitUntil("its last sentence is being spoken") { engine.started >= 4 }
+        synthesizer.next()
+        try await waitUntil("the publication has ended") { delegate.states.last == .stopped }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 1, 2].map { Self.sentences[$0] })
+    }
+
+    /// A skip that supersedes a start keeps the place the start asked for.
+    func testASkipWhileAStartLoadsCountsFromItsLocator() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first sentence is being spoken") { engine.started >= 1 }
+        synthesizer.next()
+        guard case let .playing(second, range: nil) = synthesizer.state else {
+            return XCTFail("the synthesizer is not playing its second utterance: \(synthesizer.state)")
+        }
+        try await waitUntil("the second sentence is being spoken") { engine.started >= 2 }
+        synthesizer.stop()
+
+        gate.close()
+        synthesizer.start(from: second.locator)
+        try await waitUntil("the paragraph is loading") { gate.isHolding }
+        synthesizer.next()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 3 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 2].map { Self.sentences[$0] })
+    }
+
+    /// Coming back to the paragraph a start began inside reads it from its first sentence.
+    func testAStartLocatorAppliesOnlyToTheFirstParagraphLoaded() async throws {
+        let engine = HeldTTSEngine()
+        let (synthesizer, _) = try makeSynthesizer(
+            engine,
+            html: "<p>\(Self.sentences[0])</p><p>\(Self.sentences[1]) \(Self.sentences[2])</p>"
+        )
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+        synthesizer.next()
+        try await waitUntil("the second paragraph is being spoken") { engine.started >= 2 }
+        synthesizer.next()
+        try await waitUntil("its last sentence is being spoken") { engine.started >= 3 }
+        guard case let .playing(last, range: nil) = synthesizer.state else {
+            return XCTFail("the synthesizer is not playing its last utterance: \(synthesizer.state)")
+        }
+
+        synthesizer.start(from: last.locator)
+        try await waitUntil("the start locator's sentence is being spoken") { engine.started >= 4 }
+        synthesizer.previous()
+        try await waitUntil("the sentence before it is being spoken") { engine.started >= 5 }
+        synthesizer.previous()
+        try await waitUntil("the first paragraph is being spoken again") { engine.started >= 6 }
+        synthesizer.next()
+        try await waitUntil("the second paragraph is being spoken again") { engine.started >= 7 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 2, 2, 1, 0, 1].map { Self.sentences[$0] })
+    }
+
+    /// The move past the end is over once it has stopped playback, so a skip back starts from the
+    /// last utterance.
+    func testASkipBackAfterTheEndSpeaksThePreviousUtterance() async throws {
+        let engine = HeldTTSEngine()
+        let (synthesizer, delegate) = try makeSynthesizer(engine, html: "<p>\(Self.sentences[0]) \(Self.sentences[1])</p>")
+        synthesizer.start()
+        try await waitUntil("the first sentence is being spoken") { engine.started >= 1 }
+        synthesizer.next()
+        try await waitUntil("the last sentence is being spoken") { engine.started >= 2 }
+        synthesizer.next()
+        try await waitUntil("the publication has ended") { delegate.states.last == .stopped }
+
+        synthesizer.previous()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 3 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 0].map { Self.sentences[$0] })
+    }
+
+    /// A skip off the end finds nothing, and the one after it still counts.
+    func testASkipBackRightAfterASkipOffTheEndSpeaksThePreviousUtterance() async throws {
+        let engine = HeldTTSEngine()
+        let (synthesizer, delegate) = try makeSynthesizer(engine, html: "<p>\(Self.sentences[0]) \(Self.sentences[1])</p>")
+        synthesizer.start()
+        try await waitUntil("the first sentence is being spoken") { engine.started >= 1 }
+        synthesizer.next()
+        try await waitUntil("the last sentence is being spoken") { engine.started >= 2 }
+
+        synthesizer.next()
+        synthesizer.previous()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 3 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 0].map { Self.sentences[$0] })
+        XCTAssertFalse(delegate.states.contains(.stopped))
+    }
+
+    /// The same at the beginning of the publication.
+    func testASkipRightAfterASkipBackOffTheBeginningSpeaksTheNextUtterance() async throws {
+        let engine = HeldTTSEngine()
+        let (synthesizer, delegate) = try makeSynthesizer(engine)
+        synthesizer.start()
+        try await waitUntil("the first sentence is being spoken") { engine.started >= 1 }
+
+        synthesizer.previous()
+        synthesizer.next()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[1]])
+        XCTAssertFalse(delegate.states.contains(.stopped))
+    }
+
+    /// The interrupted load ends after the restart and must not reach the new playback.
+    func testARestartWhileASkipLoadsAParagraphStartsOver() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+
+        gate.close()
+        synthesizer.next()
+        try await waitUntil("the next paragraph is loading") { gate.isHolding }
+        synthesizer.start()
+        gate.open()
+        try await waitUntil("the first paragraph is being spoken again") { engine.started >= 2 }
+        synthesizer.pause()
+        synthesizer.resume()
+        try await waitUntil("the first paragraph is resumed") { engine.started >= 3 }
+
+        XCTAssertEqual(engine.utterances, [0, 0, 0].map { Self.sentences[$0] })
+    }
+
+    /// A paragraph kept for a paused skip belongs to the playback the restart ends.
+    func testARestartAfterAPausedSkipLoadedItsParagraphStartsOver() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+
+        gate.close()
+        synthesizer.next()
+        try await waitUntil("the next paragraph is loading") { gate.isHolding }
+        synthesizer.pause()
+        gate.open()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        synthesizer.start()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[0]])
+    }
+
+    /// A skip back that a restart interrupted is not resumed: from the new start it would lead
+    /// before the publication, and stop.
+    func testAResumeAfterARestartDoesNotFinishTheSkipBeforeIt() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, delegate) = try makeSynthesizer(engine, html: Self.oneSentenceParagraphs, gate: gate)
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+        synthesizer.next()
+        try await waitUntil("the second paragraph is being spoken") { engine.started >= 2 }
+
+        gate.close()
+        synthesizer.previous()
+        try await waitUntil("the previous paragraph is loading") { gate.isHolding }
+        synthesizer.start()
+        synthesizer.pause()
+        synthesizer.resume()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 3 }
+
+        XCTAssertFalse(delegate.states.contains(.stopped))
+        XCTAssertEqual(engine.utterances, [0, 1, 0].map { Self.sentences[$0] })
+    }
+
     private func makeSynthesizer(
         _ engine: TTSEngine,
-        html: String = "<p>\(PublicationSpeechSynthesizerStateTests.sentences.joined(separator: " "))</p>"
+        html: String = "<p>\(PublicationSpeechSynthesizerStateTests.sentences.joined(separator: " "))</p>",
+        gate: ContentGate? = nil
     ) throws -> (PublicationSpeechSynthesizer, RecordingSynthesizerDelegate) {
         let synthesizer = try XCTUnwrap(PublicationSpeechSynthesizer(
-            publication: Self.publication(html: html),
+            publication: Self.publication(html: html, gate: gate),
             audioSession: SilentAudioSessionManager(),
             engineFactory: { engine }
         ))
@@ -195,7 +508,9 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         "The third ends the paragraph.",
     ]
 
-    private static func publication(html: String) -> Publication {
+    private static let oneSentenceParagraphs = sentences.map { "<p>\($0)</p>" }.joined()
+
+    private static func publication(html: String, gate: ContentGate?) -> Publication {
         Publication(
             manifest: Manifest(
                 metadata: Metadata(conformsTo: [.epub], title: "Synthesizer state", languages: ["en"]),
@@ -206,9 +521,80 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
                 at: AnyURL(string: "chapter.xhtml")!
             ),
             servicesBuilder: PublicationServicesBuilder(content: DefaultContentService.makeFactory(
-                resourceContentIteratorFactories: [HTMLResourceContentIterator.Factory()]
+                resourceContentIteratorFactories: [GatedHTMLContentIterator.Factory(gate: gate)]
             ))
         )
+    }
+}
+
+/// Holds up each content element an iterator has moved to while it is closed: a resource that takes
+/// time to read.
+@MainActor
+private final class ContentGate {
+    private var isClosed = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    var isHolding: Bool {
+        !waiting.isEmpty
+    }
+
+    func close() {
+        isClosed = true
+    }
+
+    func open() {
+        isClosed = false
+        let held = waiting
+        waiting = []
+        held.forEach { $0.resume() }
+    }
+
+    func pass() async {
+        guard isClosed else {
+            return
+        }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+}
+
+private final class GatedHTMLContentIterator: ContentIterator {
+    final class Factory: ResourceContentIteratorFactory {
+        private let base = HTMLResourceContentIterator.Factory()
+        private let gate: ContentGate?
+
+        init(gate: ContentGate?) {
+            self.gate = gate
+        }
+
+        func make(
+            publication: Publication,
+            readingOrderIndex: Int,
+            resource: Resource,
+            locator: Locator
+        ) -> ContentIterator? {
+            base.make(publication: publication, readingOrderIndex: readingOrderIndex, resource: resource, locator: locator)
+                .map { GatedHTMLContentIterator(base: $0, gate: gate) }
+        }
+    }
+
+    private let base: ContentIterator
+    private let gate: ContentGate?
+
+    init(base: ContentIterator, gate: ContentGate?) {
+        self.base = base
+        self.gate = gate
+    }
+
+    func next() async throws -> ContentElement? {
+        let element = try await base.next()
+        await gate?.pass()
+        return element
+    }
+
+    func previous() async throws -> ContentElement? {
+        let element = try await base.previous()
+        await gate?.pass()
+        return element
     }
 }
 

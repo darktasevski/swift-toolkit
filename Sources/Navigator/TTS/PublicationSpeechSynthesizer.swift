@@ -202,7 +202,9 @@ public class PublicationSpeechSynthesizer: Loggable {
 
         currentTask?.cancel()
         publicationIterator = publication.content(from: startLocator)?.iterator()
-        replaceTask { await self.playNextUtterance(.forward, from: startLocator) }
+        self.startLocator = startLocator
+        pendingMoves.append(.forward)
+        replaceTask { await self.finishMovesAndPlay() }
     }
 
     /// Stops the synthesizer.
@@ -217,7 +219,8 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     /// Interrupts a played utterance.
     ///
-    /// Use `resume()` to restart the playback from the same utterance.
+    /// Use `resume()` to restart the playback from the same utterance, or to finish the move to
+    /// another one that this interrupted.
     public func pause() {
         currentTask?.cancel()
         if case let .playing(utterance, range: _) = state {
@@ -225,10 +228,15 @@ public class PublicationSpeechSynthesizer: Loggable {
         }
     }
 
-    /// Resumes an utterance interrupted with `pause()`.
+    /// Resumes an utterance interrupted with `pause()`, or the move to another one that it interrupted.
     public func resume() {
-        if case let .paused(utterance) = state {
+        guard case let .paused(utterance) = state else {
+            return
+        }
+        if pendingMoves.isEmpty {
             replaceTask { await self.play(utterance) }
+        } else {
+            replaceTask { await self.finishMovesAndPlay() }
         }
     }
 
@@ -251,17 +259,18 @@ public class PublicationSpeechSynthesizer: Loggable {
         skip(.forward)
     }
 
-    /// Moves the cursor now when the utterance is already loaded, so each skip moves one utterance
-    /// even when the next skip supersedes its playback.
+    /// Moves the cursor now when the utterance is already loaded, and otherwise adds a pending move,
+    /// so each skip moves one utterance even when the next skip supersedes its playback.
     private func skip(_ direction: Direction) {
         currentTask?.cancel()
-        if let utterance = utterances.next(direction) {
+        if pendingMoves.isEmpty, let utterance = utterances.next(direction) {
             // Reported before the task it replaces returns, which a voice lookup can hold up: a pause
             // meanwhile keeps the utterance the cursor is on.
             report(utterance)
             replaceTask { await self.play(utterance) }
         } else {
-            replaceTask { await self.playNextUtterance(direction) }
+            pendingMoves.append(direction)
+            replaceTask { await self.finishMovesAndPlay() }
         }
     }
 
@@ -283,24 +292,38 @@ public class PublicationSpeechSynthesizer: Loggable {
     private var publicationIterator: ContentIterator? {
         didSet {
             utterances = CursorList()
+            pendingMoves = []
+            startLocator = nil
         }
     }
 
     /// Utterances for the current publication `ContentElement` item.
     private var utterances: CursorList<Utterance> = CursorList()
 
-    /// Plays the next utterance in the given `direction`.
-    private func playNextUtterance(_ direction: Direction, from startLocator: Locator? = nil) async {
-        let utterance = await nextUtterance(direction, from: startLocator)
-        // A command that superseded this task owns the state now.
-        guard !Task.isCancelled else {
-            return
+    /// Moves asked for and not made yet, oldest first. `state` keeps the utterance they leave, and
+    /// a task that is superseded leaves them to the next one.
+    private var pendingMoves: [Direction] = []
+
+    /// Where `start(from:)` asked to start, until the first utterances are loaded.
+    private var startLocator: Locator?
+
+    /// Makes the pending moves, then plays the utterance the last one leads to, or stops when it runs
+    /// off the publication. A move that runs off leaves the cursor in place for the next one.
+    private func finishMovesAndPlay() async {
+        var landed: Utterance?
+        while let direction = pendingMoves.first {
+            landed = await nextUtterance(direction)
+            // A command that superseded this task owns the state now.
+            guard !Task.isCancelled else {
+                return
+            }
+            pendingMoves.removeFirst()
         }
-        guard let utterance else {
+        if let landed {
+            await play(landed)
+        } else {
             state = .stopped
-            return
         }
-        await play(utterance)
     }
 
     /// Reports `utterance` as the one playing, once, with the audio session on before that.
@@ -363,7 +386,8 @@ public class PublicationSpeechSynthesizer: Loggable {
 
         switch result {
         case .success:
-            await playNextUtterance(.forward)
+            pendingMoves.append(.forward)
+            await finishMovesAndPlay()
         case let .failure(error):
             state = .paused(utterance)
             delegate?.publicationSpeechSynthesizer(self, utterance: utterance, didFailWithError: .engine(error))
@@ -388,9 +412,9 @@ public class PublicationSpeechSynthesizer: Loggable {
     }
 
     /// Gets the next utterance in the given `direction`, or null when reaching the beginning or the end.
-    private func nextUtterance(_ direction: Direction, from startLocator: Locator? = nil) async -> Utterance? {
+    private func nextUtterance(_ direction: Direction) async -> Utterance? {
         guard let utterance = utterances.next(direction) else {
-            if await loadNextUtterances(direction, from: startLocator) {
+            if await loadNextUtterances(direction) {
                 return await nextUtterance(direction)
             }
             return nil
@@ -399,11 +423,20 @@ public class PublicationSpeechSynthesizer: Loggable {
     }
 
     /// Loads the utterances for the next publication `ContentElement` item in the given `direction`.
-    private func loadNextUtterances(_ direction: Direction, from startLocator: Locator?) async -> Bool {
+    ///
+    /// A task cancelled meanwhile still stores them, since the iterator has moved on to that item, and
+    /// gets `false`: the move is the next task's to make.
+    private func loadNextUtterances(_ direction: Direction) async -> Bool {
         do {
+            let iterator = publicationIterator
             var nextUtterances: [Utterance] = []
             while nextUtterances.isEmpty {
-                guard let content = try await publicationIterator?.next(direction), !Task.isCancelled else {
+                guard
+                    !Task.isCancelled,
+                    let content = try await iterator?.next(direction),
+                    // A start or a stop replaces the iterator.
+                    iterator === publicationIterator
+                else {
                     return false
                 }
 
@@ -420,8 +453,9 @@ public class PublicationSpeechSynthesizer: Loggable {
                     }
                 }()
             )
+            startLocator = nil
 
-            return true
+            return !Task.isCancelled
 
         } catch {
             log(.error, error)
