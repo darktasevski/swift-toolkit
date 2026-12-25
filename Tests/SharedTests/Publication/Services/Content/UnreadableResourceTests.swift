@@ -7,7 +7,7 @@
 import ReadiumShared
 import Testing
 
-/// Reading a whole publication ends, and returns what can be read, when a resource never can.
+/// Reading a whole publication tries a resource that cannot be read once, and returns the others.
 struct UnreadableResourceTests {
     /// A `nil` body is a resource that cannot be read.
     static let publications: [[String?]] = [
@@ -24,7 +24,7 @@ struct UnreadableResourceTests {
 
         let texts = await content.elements().compactMap { ($0 as? TextContentElement)?.text }
 
-        #expect(!limit.isReached)
+        #expect(limit.failures == bodies.filter { $0 == nil }.count)
         #expect(texts == ["needle one", "needle two"])
     }
 
@@ -38,7 +38,7 @@ struct UnreadableResourceTests {
             hrefs += page.locators.map(\.href.string)
         }
 
-        #expect(!limit.isReached)
+        #expect(limit.failures == bodies.filter { $0 == nil }.count)
         #expect(hrefs == bodies.indices.filter { bodies[$0] != nil }.map { "chapter\($0).xhtml" })
     }
 
@@ -47,7 +47,7 @@ struct UnreadableResourceTests {
         let content = try #require(makePublication([nil, nil], limit: limit).content())
 
         #expect(await content.text() == nil)
-        #expect(!limit.isReached)
+        #expect(limit.failures == 2)
     }
 
     /// An iterator that cannot pass over a resource may throw the same error forever.
@@ -67,19 +67,15 @@ struct UnreadableResourceTests {
     }
 }
 
-/// Ends an endless retry, which could not be cancelled: past the limit, a failing resource iterator
-/// answers that it has no more elements.
+/// Counts the reads that fail, and keeps an endless retry from hanging the tests: after 50 of them, a
+/// failing resource iterator answers that it has no more elements.
 private final class FailureLimit: ResourceContentIteratorFactory {
     private let cancelsTask: Bool
-    private var failures = 0
+    private(set) var failures = 0
 
     /// - Parameter cancelsTask: Whether a failing read also cancels the task that made it.
     init(cancelsTask: Bool = false) {
         self.cancelsTask = cancelsTask
-    }
-
-    var isReached: Bool {
-        failures >= 50
     }
 
     func make(
@@ -114,7 +110,7 @@ private final class FailureLimit: ResourceContentIteratorFactory {
             do {
                 return try await read()
             } catch {
-                guard !limit.isReached else { return nil }
+                guard limit.failures < 50 else { return nil }
                 limit.failures += 1
                 if limit.cancelsTask {
                     withUnsafeCurrentTask { $0?.cancel() }

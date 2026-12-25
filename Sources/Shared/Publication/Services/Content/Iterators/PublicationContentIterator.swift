@@ -180,7 +180,8 @@ public class PublicationContentIterator: ContentIterator, Loggable {
 }
 
 extension ContentIterator {
-    /// Returns the next element, passing over the resources that cannot be read, or `nil` at the end.
+    /// Returns the next element, passing over the resources that cannot be read, or `nil` at the end or
+    /// after an error in a cancelled task.
     ///
     /// An iterator that cannot pass over a resource ends at its first error: it may throw the same one
     /// forever.
