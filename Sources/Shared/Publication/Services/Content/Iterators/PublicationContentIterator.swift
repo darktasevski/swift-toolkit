@@ -25,7 +25,7 @@ public class PublicationContentIterator: ContentIterator, Loggable {
     /// `ContentIterator` for a resource, associated with its index in the reading order.
     private typealias IndexedIterator = (index: Int, iterator: ContentIterator)
 
-    private enum Direction: Int {
+    fileprivate enum Direction: Int {
         case forward = 1
         case backward = -1
     }
@@ -52,35 +52,33 @@ public class PublicationContentIterator: ContentIterator, Loggable {
         try await next(.forward)
     }
 
+    /// Returns the next element in the given `direction`, in the current resource or beyond it.
+    ///
+    /// A resource becomes the current one only once it has returned an element, so running off the
+    /// publication, or a read that throws, leaves the iterator on the element it was on.
     private func next(_ direction: Direction) async throws -> ContentElement? {
-        guard let iterator = await currentIterator() else {
+        guard let current = await currentIterator() else {
             return nil
         }
-
-        let content: ContentElement? = try await {
-            switch direction {
-            case .forward:
-                return try await iterator.iterator.next()
-            case .backward:
-                return try await iterator.iterator.previous()
-            }
-        }()
-        guard content != nil else {
-            guard let nextIterator = await nextIterator(direction, fromIndex: iterator.index) else {
-                return nil
-            }
-            // An iterator opened at the end of its resource stands before the last element, so
-            // `previous()` would pass over it. It becomes the current one only after that, so a
-            // retry of a load that threw opens the resource at its end again.
-            let last = direction == .backward ? try await nextIterator.iterator.next() : nil
-            _currentIterator = nextIterator
-            if let last {
-                return last
-            }
-            return try await next(direction)
+        if let content = try await current.iterator.next(direction) {
+            return content
         }
 
-        return content
+        var index = current.index
+        while let entered = await nextIterator(direction, fromIndex: index) {
+            // An iterator opened at the end of its resource stands before the last element, so
+            // `previous()` alone would pass over it.
+            var content = try await entered.iterator.next()
+            if content == nil, direction == .backward {
+                content = try await entered.iterator.previous()
+            }
+            if let content {
+                _currentIterator = entered
+                return content
+            }
+            index = entered.index
+        }
+        return nil
     }
 
     /// Returns the `ContentIterator` for the current `Resource` in the reading order.
@@ -148,6 +146,17 @@ public class PublicationContentIterator: ContentIterator, Loggable {
                 )
             }
             .map { IndexedIterator(index: index, iterator: $0) }
+    }
+}
+
+private extension ContentIterator {
+    func next(_ direction: PublicationContentIterator.Direction) async throws -> ContentElement? {
+        switch direction {
+        case .forward:
+            return try await next()
+        case .backward:
+            return try await previous()
+        }
     }
 }
 
