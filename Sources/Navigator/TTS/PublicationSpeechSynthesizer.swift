@@ -302,6 +302,7 @@ public class PublicationSpeechSynthesizer: Loggable {
     private var publicationIterator: ContentIterator? {
         didSet {
             utterances = CursorList()
+            iteratorOverrun = nil
             pendingMoves = []
             startLocator = nil
         }
@@ -309,6 +310,10 @@ public class PublicationSpeechSynthesizer: Loggable {
 
     /// Utterances for the current publication `ContentElement` item.
     private var utterances: CursorList<Utterance> = CursorList()
+
+    /// The side of the element in `utterances` that the iterator is on, when it has moved over
+    /// elements with nothing to speak and found no other. `nil` when it is on that element.
+    private var iteratorOverrun: Direction?
 
     /// Moves asked for and not made yet, oldest first. `state` keeps the utterance they leave, and
     /// a task that is superseded leaves them to the next one.
@@ -456,6 +461,9 @@ public class PublicationSpeechSynthesizer: Loggable {
     ///
     /// A task cancelled meanwhile still stores them, since the iterator has moved on to that item, and
     /// gets `false`: the move is the next task's to make.
+    ///
+    /// A load that finds nothing keeps `utterances`, and the next one the other way passes over their
+    /// element.
     private func loadNextUtterances(_ direction: Direction) async -> Bool {
         do {
             let iterator = publicationIterator
@@ -470,8 +478,19 @@ public class PublicationSpeechSynthesizer: Loggable {
                     return false
                 }
 
+                let overrun = iteratorOverrun
+                if overrun == nil, !utterances.isEmpty {
+                    iteratorOverrun = direction
+                }
+
                 nextUtterances = try tokenize(content)
                     .flatMap { utterances(for: $0) }
+
+                if !nextUtterances.isEmpty, let overrun, overrun != direction {
+                    // Back on the element in `utterances`.
+                    iteratorOverrun = nil
+                    nextUtterances = []
+                }
             }
 
             utterances = CursorList(
@@ -483,6 +502,7 @@ public class PublicationSpeechSynthesizer: Loggable {
                     }
                 }()
             )
+            iteratorOverrun = nil
             startLocator = nil
 
             return !Task.isCancelled

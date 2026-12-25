@@ -18,6 +18,10 @@ struct CursorList<Element> {
 
     private var index: Int?
 
+    var isEmpty: Bool {
+        list.isEmpty
+    }
+
     /// Returns the current element.
     mutating func current() -> Element? {
         moveAndGet(index ?? startIndex)

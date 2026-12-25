@@ -615,14 +615,240 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         XCTAssertEqual(engine.utterances, [0, 1, 0].map { Self.sentences[$0] })
     }
 
+    /// A cover image before the first paragraph has nothing to speak.
+    func testASkipBackOverALeadingImageLeavesTheTextAfterIt() async throws {
+        try await assertSkipsBackOffTheBeginningChangeNothing(
+            resources: ["\(Self.image)<p>\(Self.sentences[0]) \(Self.sentences[1])</p><p>\(Self.sentences[2])</p>"]
+        )
+    }
+
+    func testASkipBackOverACoverPageLeavesTheTextAfterIt() async throws {
+        try await assertSkipsBackOffTheBeginningChangeNothing(
+            resources: [Self.image, "<p>\(Self.sentences[0]) \(Self.sentences[1])</p><p>\(Self.sentences[2])</p>"]
+        )
+    }
+
+    func testASkipBackOverAnEmptyResourceLeavesTheTextAfterIt() async throws {
+        try await assertSkipsBackOffTheBeginningChangeNothing(
+            resources: ["", "<p>\(Self.sentences[0]) \(Self.sentences[1])</p><p>\(Self.sentences[2])</p>"]
+        )
+    }
+
+    /// The images between two paragraphs are passed over in both directions, before and after a
+    /// skip off the beginning.
+    func testASkipBackOverALeadingImageStillPassesOverTheImagesBetweenParagraphs() async throws {
+        try await assertSkipsBackOffTheBeginningChangeNothing(
+            resources: [Self.sentences.map { "\(Self.image)\(Self.image)<p>\($0)</p>" }.joined()]
+        )
+    }
+
+    func testASkipOverATrailingImageLeavesTheTextBeforeIt() async throws {
+        try await assertSkipsOffTheEndChangeNothing(
+            resources: ["<p>\(Self.sentences[0])</p><p>\(Self.sentences[1]) \(Self.sentences[2])</p>\(Self.image)"]
+        )
+    }
+
+    func testASkipOverATrailingImageLeavesAOneSentenceParagraphBeforeIt() async throws {
+        try await assertSkipsOffTheEndChangeNothing(resources: [Self.oneSentenceParagraphs + Self.image])
+    }
+
+    func testASkipOverABackCoverPageLeavesTheTextBeforeIt() async throws {
+        try await assertSkipsOffTheEndChangeNothing(
+            resources: ["<p>\(Self.sentences[0])</p><p>\(Self.sentences[1]) \(Self.sentences[2])</p>", Self.image]
+        )
+    }
+
+    func testASkipOverABackCoverPageLeavesAOneSentenceParagraphBeforeIt() async throws {
+        try await assertSkipsOffTheEndChangeNothing(resources: [Self.oneSentenceParagraphs, Self.image])
+    }
+
+    func testASkipOverATrailingEmptyResourceLeavesTheTextBeforeIt() async throws {
+        try await assertSkipsOffTheEndChangeNothing(
+            resources: ["<p>\(Self.sentences[0])</p><p>\(Self.sentences[1]) \(Self.sentences[2])</p>", ""]
+        )
+    }
+
+    func testASkipOverATrailingEmptyResourceLeavesAOneSentenceParagraphBeforeIt() async throws {
+        try await assertSkipsOffTheEndChangeNothing(resources: [Self.oneSentenceParagraphs, ""])
+    }
+
+    /// A skip off one end passes over the only paragraph on its way from the other end.
+    func testSkipsOffBothEndsLeaveTheOnlyParagraph() async throws {
+        try await assertSkips(
+            [(.next, nil), (.previous, 0), (.previous, nil), (.next, 1), (.next, nil), (.previous, 0)],
+            from: 1,
+            resources: ["\(Self.image)<p>\(Self.sentences[0]) \(Self.sentences[1])</p>\(Self.image)"]
+        )
+    }
+
+    func testSkipsOffBothEndsOfTheOnlySentenceSpeakNothing() async throws {
+        let engine = HeldTTSEngine()
+        let (synthesizer, delegate) = try makeSynthesizer(
+            engine,
+            resources: ["\(Self.image)<p>\(Self.sentences[0])</p>\(Self.image)"]
+        )
+        synthesizer.start()
+        try await waitUntil("the only sentence is being spoken") { engine.started >= 1 }
+
+        synthesizer.next()
+        synthesizer.previous()
+        try await waitUntil("the skips have ended") { delegate.states.last == .stopped || engine.started > 1 }
+
+        XCTAssertEqual(engine.utterances, [Self.sentences[0]])
+    }
+
+    /// The skip off the beginning is made in two parts, on either side of the pause.
+    func testAPauseWhileASkipBackPassesOverALeadingImageLeavesTheTextAfterIt() async throws {
+        let engine = HeldTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, delegate) = try makeSynthesizer(
+            engine,
+            resources: ["\(Self.image)<p>\(Self.sentences[0]) \(Self.sentences[1])</p><p>\(Self.sentences[2])</p>"],
+            gate: gate
+        )
+        synthesizer.start()
+        try await waitUntil("the first sentence is being spoken") { engine.started >= 1 }
+
+        gate.close()
+        synthesizer.previous()
+        try await waitUntil("the image is loading") { gate.isHolding }
+        synthesizer.pause()
+        gate.open()
+        synthesizer.resume()
+        try await waitUntil("the skip has found nothing") { delegate.states.last == .stopped }
+        synthesizer.next()
+        try await waitUntil("the second sentence is being spoken") { engine.started >= 2 }
+        synthesizer.next()
+        try await waitUntil("the next paragraph is being spoken") { engine.started >= 3 }
+
+        XCTAssertEqual(engine.utterances, Self.sentences)
+    }
+
+    /// A start on an image with no text after it loads no paragraph, so the one before it is still to
+    /// be spoken.
+    func testASkipBackAfterAStartThatFoundNothingSpeaksTheLastUtterance() async throws {
+        let engine = HeldTTSEngine()
+        let (synthesizer, delegate) = try makeSynthesizer(engine, resources: [Self.oneSentenceParagraphs, Self.image])
+        synthesizer.start(from: Locator(href: AnyURL(string: "chapter1.xhtml")!, mediaType: .xhtml))
+        try await waitUntil("the start has found nothing") { delegate.states.last == .stopped }
+
+        synthesizer.previous()
+        try await waitUntil("the last paragraph is being spoken") { engine.started >= 1 }
+        synthesizer.previous()
+        try await waitUntil("the paragraph before it is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [2, 1].map { Self.sentences[$0] })
+    }
+
+    /// A restart reads the paragraph that the skip before it left.
+    func testARestartAfterASkipBackOverALeadingImageSpeaksTheFirstParagraph() async throws {
+        let engine = HeldTTSEngine()
+        let (synthesizer, delegate) = try makeSynthesizer(engine, html: Self.image + Self.oneSentenceParagraphs)
+        synthesizer.start()
+        try await waitUntil("the first paragraph is being spoken") { engine.started >= 1 }
+        synthesizer.previous()
+        try await waitUntil("the skip has found nothing") { delegate.states.last == .stopped }
+
+        synthesizer.start()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 2 }
+
+        XCTAssertEqual(engine.utterances, [Self.sentences[0], Self.sentences[0]])
+    }
+
+    private enum Skip {
+        case previous, next
+    }
+
+    private func assertSkipsBackOffTheBeginningChangeNothing(
+        resources: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        try await assertSkips(
+            [(.previous, nil), (.next, 1), (.next, 2), (.previous, 1), (.previous, 0)],
+            from: 0,
+            resources: resources,
+            file: file,
+            line: line
+        )
+    }
+
+    private func assertSkipsOffTheEndChangeNothing(
+        resources: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        try await assertSkips(
+            [(.next, nil), (.previous, 1), (.previous, 0), (.next, 1), (.next, 2)],
+            from: 2,
+            resources: resources,
+            file: file,
+            line: line
+        )
+    }
+
+    /// Checks the sentence each skip speaks from the one at `start`, `nil` for a skip that finds
+    /// nothing. Runs twice: once each such skip has stopped playback, and with the next skip right
+    /// behind it.
+    private func assertSkips(
+        _ skips: [(Skip, speaks: Int?)],
+        from start: Int,
+        resources: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        for waitsForTheStop in [true, false] {
+            let engine = HeldTTSEngine()
+            let (synthesizer, delegate) = try makeSynthesizer(engine, resources: resources)
+            synthesizer.start()
+            try await waitUntil("the first sentence is being spoken") { engine.started >= 1 }
+            for _ in 0 ..< start {
+                let started = engine.started
+                synthesizer.next()
+                try await waitUntil("the next sentence is being spoken") { engine.started > started }
+            }
+
+            var expected = Array(0 ... start)
+            for (skip, sentence) in skips {
+                let started = engine.started
+                switch skip {
+                case .previous: synthesizer.previous()
+                case .next: synthesizer.next()
+                }
+                if let sentence {
+                    expected.append(sentence)
+                    try await waitUntil("the skip leads to a sentence") { engine.started > started }
+                } else if waitsForTheStop {
+                    try await waitUntil("the skip has found nothing") { delegate.states.last == .stopped }
+                }
+            }
+
+            XCTAssertEqual(
+                engine.utterances,
+                expected.map { Self.sentences[$0] },
+                waitsForTheStop ? "after the stop" : "right after the skip that finds nothing",
+                file: file,
+                line: line
+            )
+        }
+    }
+
     private func makeSynthesizer(
         _ engine: TTSEngine,
         html: String = "<p>\(PublicationSpeechSynthesizerStateTests.sentences.joined(separator: " "))</p>",
         nextResourceHTML: String? = nil,
         gate: ContentGate? = nil
     ) throws -> (PublicationSpeechSynthesizer, RecordingSynthesizerDelegate) {
+        try makeSynthesizer(engine, resources: [html, nextResourceHTML].compactMap(\.self), gate: gate)
+    }
+
+    private func makeSynthesizer(
+        _ engine: TTSEngine,
+        resources: [String],
+        gate: ContentGate? = nil
+    ) throws -> (PublicationSpeechSynthesizer, RecordingSynthesizerDelegate) {
         let synthesizer = try XCTUnwrap(PublicationSpeechSynthesizer(
-            publication: Self.publication(resources: [html, nextResourceHTML].compactMap(\.self), gate: gate),
+            publication: Self.publication(resources: resources, gate: gate),
             audioSession: SilentAudioSessionManager(),
             engineFactory: { engine }
         ))
@@ -647,6 +873,9 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
     ]
 
     private static let oneSentenceParagraphs = sentences.map { "<p>\($0)</p>" }.joined()
+
+    /// An element without text.
+    private static let image = "<img src=\"cover.png\"/>"
 
     private static func publication(resources: [String], gate: ContentGate?) -> Publication {
         let hrefs = resources.indices.map { "chapter\($0).xhtml" }
