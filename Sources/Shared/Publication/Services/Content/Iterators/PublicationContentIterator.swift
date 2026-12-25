@@ -69,7 +69,14 @@ public class PublicationContentIterator: ContentIterator, Loggable {
             guard let nextIterator = await nextIterator(direction, fromIndex: iterator.index) else {
                 return nil
             }
+            // An iterator opened at the end of its resource stands before the last element, so
+            // `previous()` would pass over it. It becomes the current one only after that, so a
+            // retry of a load that threw opens the resource at its end again.
+            let last = direction == .backward ? try await nextIterator.iterator.next() : nil
             _currentIterator = nextIterator
+            if let last {
+                return last
+            }
             return try await next(direction)
         }
 

@@ -262,8 +262,8 @@ public class PublicationSpeechSynthesizer: Loggable {
     /// Moves the cursor now when the utterance is already loaded, and otherwise adds a pending move,
     /// so each skip moves one utterance even when the next skip supersedes its playback.
     ///
-    /// A skip counts from the utterance in `state`, which the automatic advance leaves only once it
-    /// has loaded the next one.
+    /// While the automatic advance loads, a skip counts from the utterance that ended, which `state`
+    /// still names.
     private func skip(_ direction: Direction) {
         currentTask?.cancel()
         if pendingMoves.isEmpty, let utterance = utterances.next(direction) {

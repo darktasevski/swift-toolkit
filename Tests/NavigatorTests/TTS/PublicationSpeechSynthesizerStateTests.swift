@@ -341,6 +341,33 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
         engine.release()
     }
 
+    /// Taking the advance back into the previous resource returns to its last paragraph.
+    func testASkipBackWhileTheNextResourceLoadsByItselfMovesOneUtterance() async throws {
+        let engine = StubbornTTSEngine()
+        let gate = ContentGate()
+        let (synthesizer, _) = try makeSynthesizer(
+            engine,
+            html: "<p>\(Self.sentences[0])</p><p>\(Self.sentences[1])</p>",
+            nextResourceHTML: "<p>\(Self.sentences[2])</p>",
+            gate: gate
+        )
+        synthesizer.start()
+        try await waitUntil("the first utterance is being spoken") { engine.started >= 1 }
+        engine.release()
+        try await waitUntil("the last utterance of the resource is being spoken") { engine.started >= 2 }
+
+        gate.close()
+        engine.release()
+        try await waitUntil("the synthesizer is looking for the next paragraph") { gate.isHolding }
+        synthesizer.previous()
+        gate.open()
+        try await waitUntil("an utterance is being spoken") { engine.started >= 3 }
+
+        XCTAssertEqual(engine.utterances, [0, 1, 0].map { Self.sentences[$0] })
+        synthesizer.stop()
+        engine.release()
+    }
+
     /// The load the second skip interrupts counts for the first one.
     func testASecondSkipWhileAParagraphLoadsMovesTwoUtterances() async throws {
         let engine = HeldTTSEngine()
@@ -591,10 +618,11 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
     private func makeSynthesizer(
         _ engine: TTSEngine,
         html: String = "<p>\(PublicationSpeechSynthesizerStateTests.sentences.joined(separator: " "))</p>",
+        nextResourceHTML: String? = nil,
         gate: ContentGate? = nil
     ) throws -> (PublicationSpeechSynthesizer, RecordingSynthesizerDelegate) {
         let synthesizer = try XCTUnwrap(PublicationSpeechSynthesizer(
-            publication: Self.publication(html: html, gate: gate),
+            publication: Self.publication(resources: [html, nextResourceHTML].compactMap(\.self), gate: gate),
             audioSession: SilentAudioSessionManager(),
             engineFactory: { engine }
         ))
@@ -620,16 +648,19 @@ final class PublicationSpeechSynthesizerStateTests: XCTestCase {
 
     private static let oneSentenceParagraphs = sentences.map { "<p>\($0)</p>" }.joined()
 
-    private static func publication(html: String, gate: ContentGate?) -> Publication {
-        Publication(
+    private static func publication(resources: [String], gate: ContentGate?) -> Publication {
+        let hrefs = resources.indices.map { "chapter\($0).xhtml" }
+        return Publication(
             manifest: Manifest(
                 metadata: Metadata(conformsTo: [.epub], title: "Synthesizer state", languages: ["en"]),
-                readingOrder: [Link(href: "chapter.xhtml", mediaType: .xhtml)]
+                readingOrder: hrefs.map { Link(href: $0, mediaType: .xhtml) }
             ),
-            container: SingleResourceContainer(
-                resource: DataResource(string: "<html><body>\(html)</body></html>"),
-                at: AnyURL(string: "chapter.xhtml")!
-            ),
+            container: CompositeContainer(zip(hrefs, resources).map { href, html in
+                SingleResourceContainer(
+                    resource: DataResource(string: "<html><body>\(html)</body></html>"),
+                    at: AnyURL(string: href)!
+                )
+            }),
             servicesBuilder: PublicationServicesBuilder(content: DefaultContentService.makeFactory(
                 resourceContentIteratorFactories: [GatedHTMLContentIterator.Factory(gate: gate)]
             ))
