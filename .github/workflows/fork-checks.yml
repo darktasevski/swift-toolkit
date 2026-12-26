@@ -44,6 +44,16 @@ jobs:
         run: |
           set -eo pipefail
           xcodebuild build-for-testing -scheme "$scheme" -destination "platform=$platform,name=$device" | xcbeautify --renderer github-actions
+      # A runner's simulator has never been booted. Filling its widgets and wallpapers
+      # keeps the runner overloaded for some 15 minutes, and pages under test then
+      # take over 30 seconds to load. No test needs widgets or push.
+      - name: Boot the simulator without widgets and push
+        run: |
+          xcrun simctl bootstatus "$device" -b
+          for service in com.apple.chronod com.apple.apsd; do
+            xcrun simctl spawn "$device" launchctl disable "system/$service"
+            xcrun simctl spawn "$device" launchctl bootout "system/$service"
+          done
       - name: Test
         run: |
           set -eo pipefail
