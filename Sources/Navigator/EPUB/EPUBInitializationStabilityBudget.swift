@@ -43,6 +43,10 @@ struct EPUBInitializationStabilityBudget: Sendable {
     /// The monotonic source every deadline is measured against.
     let clock: EPUBMonotonicClock
 
+    /// How long a page turn may wait for its scroll to reach the target page,
+    /// within what is left of the turn's own deadline. Variable for tests only.
+    var turnSettleCap: Duration = .seconds(1)
+
     /// Mints the deadline one budget from now.
     let deadline: @Sendable (Purpose) -> ContinuousClock.Instant
 

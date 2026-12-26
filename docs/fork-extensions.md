@@ -195,7 +195,7 @@ This is the part of the fork that cannot become additive: readiness is stored st
 | --- | --- | --- |
 | `Sources/Navigator/EPUB/EPUBSpreadView.swift` | Stored readiness, capability and command bridge; installs and enables the bridge with the configuration. | No. |
 | `Sources/Navigator/EPUB/EPUBReflowableSpreadView.swift`, `EPUBFixedSpreadView.swift` | Readiness phases around load, stylesheet and font settle, position commands as writers, and the hand-off to the bridge. The reflowable file also holds `EPUBScrollAnimationCoordinator`, whose `fallbackDelay` is a variable for tests only. | No. |
-| `Sources/Navigator/EPUB/EPUBNavigatorViewController.swift` | Stored locator command state and the navigation queue; `go(to:options:)` answers through the typed `goToLocator(_:options:)`. The rest is in `+LocatorCommands.swift`, at the cost of some members widened from `private`. | No. |
+| `Sources/Navigator/EPUB/EPUBNavigatorViewController.swift` | Stored locator command state and the navigation queue; `go(to:options:)` answers through the typed `goToLocator(_:options:)`. The rest is in `+LocatorCommands.swift`, at the cost of some members widened from `private`. `spreadStabilityBudget`, passed to every spread it builds, is a variable for tests only, and so is its `turnSettleCap`. | No. |
 | `Sources/Navigator/Toolkit/PaginationView.swift` | Load generations and page-command continuation registries; `PageCommandOutcome`; `acknowledgeCommandSupersession()`. | No. |
 | `Sources/Navigator/Decorator/DiffableDecoration.swift` | `DecorationApplyTransaction`. `DiffableDecoration+HTML.swift` is deleted. | No. |
 | `Sources/Navigator/EPUB/Scripts/src/rect.js` | Takes `log` from `native-log.js`. | Yes. |

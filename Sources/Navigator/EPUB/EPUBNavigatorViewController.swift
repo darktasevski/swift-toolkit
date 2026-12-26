@@ -1091,6 +1091,10 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     /// built with.
     var locatorClock: EPUBMonotonicClock = .continuous
 
+    /// The stabilization budget of every spread this navigator builds. Variable
+    /// for tests only: set it before the view loads.
+    var spreadStabilityBudget: EPUBInitializationStabilityBudget = .production
+
     /// The deadline for one whole decoration operation — an apply/rollback
     /// transaction, or a replay sweep — rather than one per affected resource.
     private func makeDecorationOperationDeadline() -> EPUBLocatorOperationDeadline {
@@ -1757,7 +1761,8 @@ extension EPUBNavigatorViewController: PaginationViewDelegate {
             viewModel: viewModel,
             spread: spread,
             scripts: [],
-            animatedLoad: false
+            animatedLoad: false,
+            stabilityBudget: spreadStabilityBudget
         )
         spreadView.delegate = self
 

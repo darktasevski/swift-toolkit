@@ -815,7 +815,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         until operationDeadline: EPUBLocatorOperationDeadline
     ) async -> Bool {
         let clock = ContinuousClock()
-        let settleCap = clock.now.advanced(by: .seconds(1))
+        let settleCap = clock.now.advanced(by: stabilityBudget.turnSettleCap)
         let deadline = operationDeadline.effectiveDeadline(cappedBy: settleCap)
         while clock.now < deadline {
             if abs(scrollView.contentOffset.x - targetX) <= 1 {

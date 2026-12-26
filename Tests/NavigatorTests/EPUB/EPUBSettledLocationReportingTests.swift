@@ -13,11 +13,12 @@ import XCTest
 /// The message the page-world reflowable script posts its progression hints to.
 private let progressionMessageName = "progressionChanged"
 
-/// Makes every smooth scroll `world` asks for land at once after `delay`, and
-/// counts the scroll writes it asks for. The test host never advances a scroll
-/// animation, so a smooth scroll would otherwise never move.
+/// Makes every smooth scroll `world` asks for land at once after `delay`, or
+/// never for `nil`, and counts the scroll writes it asks for. The test host
+/// never advances a scroll animation, so a smooth scroll would otherwise never
+/// move.
 @MainActor
-private func landSmoothScrolls(after delay: Duration, in webView: WKWebView, world: WKContentWorld) async throws {
+private func landSmoothScrolls(after delay: Duration?, in webView: WKWebView, world: WKContentWorld) async throws {
     _ = try await webView.callAsyncJavaScript(
         """
         globalThis.__scrollWrites = 0;
@@ -26,13 +27,15 @@ private func landSmoothScrolls(after delay: Duration, in webView: WKWebView, wor
             if (options?.behavior !== 'smooth') {
                 return original.call(this, options);
             }
-            setTimeout(() => original.call(this, { ...options, behavior: 'instant' }), delayMilliseconds);
+            if (delayMilliseconds !== null) {
+                setTimeout(() => original.call(this, { ...options, behavior: 'instant' }), delayMilliseconds);
+            }
         };
         window.scrollBy = landing(window.scrollBy).bind(window);
         Element.prototype.scrollTo = landing(Element.prototype.scrollTo);
         return true;
         """,
-        arguments: ["delayMilliseconds": Double(delay.components.seconds * 1000) + Double(delay.components.attoseconds) / 1e15],
+        arguments: ["delayMilliseconds": delay.map { $0 / .milliseconds(1) as Any } ?? NSNull()],
         in: nil,
         contentWorld: world
     )
@@ -50,10 +53,21 @@ private func countedScrollWrites(in webView: WKWebView, world: WKContentWorld) a
     return try XCTUnwrap(value as? Int, "Setup: the scroll writes of a world were not counted")
 }
 
+private extension EPUBInitializationStabilityBudget {
+    /// Never ends within a test. A spread bounds its initialization and the
+    /// moves within its resource by its own budget, not the navigator's clock,
+    /// and a slow runner outlasts the production one.
+    static let beyondTheTest: EPUBInitializationStabilityBudget = {
+        var budget = EPUBInitializationStabilityBudget(milliseconds: 300_000, clock: .continuous)
+        budget.turnSettleCap = .milliseconds(budget.milliseconds)
+        return budget
+    }()
+}
+
 private extension EPUBMonotonicClock {
     /// Runs five minutes ahead of the clock the spreads and WebKit calls are
-    /// bounded by, so a budget minted from it never ends within a test. For a
-    /// test that holds work itself, however long the runner makes that take.
+    /// bounded by, so a budget the navigator mints from it never ends within a
+    /// test, however long the runner makes its work take.
     /// The command script refuses a budget over ten minutes.
     static let aheadOfEveryBudget = EPUBMonotonicClock(
         now: { ContinuousClock().now.advanced(by: .seconds(300)) },
@@ -1006,13 +1020,19 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     /// approximate: nothing is published until the landing ends, and the
     /// landing is what is published (#3749).
     func test_aNavigationIntoAnotherResourcePublishesNothingBetweenItsHopAndItsLanding() async throws {
-        let reader = try await openReader(at: Self.nextChapterHREF, minimumScreens: 1, aheadOfEveryBudget: true)
+        let reader = try await openReader(
+            at: Self.nextChapterHREF,
+            minimumScreens: 1,
+            holdingCommandWorldFrames: true
+        )
         let gate = try holdLocatorNavigationsAfterTheirHop(in: reader)
         let early = reader.spy.expectNoLocation("a report before the landing") { _ in true }
 
         let navigation = Task { await reader.navigator.navigateToLocatorJSON(Self.middleOfTheLongChapterJSON, animated: false) }
         try await waitForTheMeasuredHop(to: Self.longChapterHREF, held: gate, in: reader)
         await fulfillment(of: [early], timeout: Self.heldHopWatch)
+        // The landing misses at its first late frame.
+        try await reader.dropCommandWorldTimeouts()
 
         let landing = reader.spy.expectLocation("report of the landing") {
             $0.href.isEquivalentTo(Self.longChapterHREF.anyURL) && ($0.locations.progression ?? 0) > 0.3
@@ -1060,8 +1080,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
 
     /// Suspends `reader`'s locator navigations after their hop's spread is
     /// ready and before their landing starts, until the returned gate
-    /// releases. The gate holds the first navigation that reaches it. Needs a
-    /// reader opened `aheadOfEveryBudget`, or with a held table of contents.
+    /// releases. The gate holds the first navigation that reaches it.
     private func holdLocatorNavigationsAfterTheirHop(in reader: Reader) throws -> HopGate {
         let gate = HopGate()
         reader.navigator.locatorCommandState.afterHopForTesting = { await gate.wait() }
@@ -1306,7 +1325,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     }
 
     func test_aTypedLocatorCannotWriteToTheSourceDuringAnOrdinaryJump() async throws {
-        let reader = try await openReader(minimumScreens: 4, positioned: true)
+        let reader = try await openReader(minimumScreens: 4, positioned: true, holdingCommandWorldFrames: true)
         let navigator = reader.navigator
         let pagination = try XCTUnwrap(navigator.paginationView)
         try await reader.waitFor("a ready target spread") {
@@ -1344,6 +1363,8 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         commandGate.release()
         await fulfillment(of: [finished], timeout: Self.reportTimeout)
 
+        // The landing misses at its first late frame.
+        try await reader.dropCommandWorldTimeouts()
         let admitted = await navigator.navigateToLocatorJSON(Self.middleOfTheLongChapterJSON, animated: false)
         XCTAssertEqual(admitted.outcome, .landed, "The source locator is valid once the jump settles")
     }
@@ -1688,20 +1709,12 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         let page = try await openProgressionPage(.leftToRightPages)
         try await page.runInCommandWorld(ProgressionPage.droppingScrollWrites)
         let budgetMilliseconds = 300
-        let answered = XCTestExpectation(description: "the jump answers")
         let clock = ContinuousClock()
         let started = clock.now
-        let jump = Task {
-            defer { answered.fulfill() }
-            return try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: budgetMilliseconds)
-        }
+        let jump = Task { try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: budgetMilliseconds) }
 
-        let waited = await XCTWaiter().fulfillment(of: [answered], timeout: 3)
+        let answer = try await answer(of: jump, orFail: "The jump never answered once its deadline passed")
 
-        guard waited == .completed else {
-            return XCTFail("The jump never answered once its deadline passed")
-        }
-        let answer = try await jump.value
         XCTAssertEqual(answer, ["miss", "paintTimeout"])
         XCTAssertGreaterThanOrEqual(
             started.duration(to: clock.now),
@@ -1714,13 +1727,13 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     /// usable viewport either: the jump runs once the viewport has a size.
     func test_aLateFrameDoesNotEndAJumpWaitingForItsViewport() async throws {
         let page = try await openProgressionPage(.leftToRightPages, holdingCommandWorldFrames: true)
-        try await page.emptyCommandWorldViewport(restoringAfterMilliseconds: 400)
+        try await page.emptyCommandWorldViewport(restoringAtHeldFrame: 2)
         try await page.holdCommandWorldFrames()
 
-        let answer = try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: 3000)
+        let answer = try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: ProgressionPage.budgetBeyondTheTest)
 
         let held = try await page.heldCommandWorldFramesAtViewportRestore()
-        XCTAssertGreaterThan(held, 0, "Setup: no frame of the jump's viewport wait was held")
+        XCTAssertEqual(held, 2, "The jump's viewport wait asked for no frame after its late one")
         XCTAssertEqual(answer, ["applied", "none"])
         let offset = try await page.offset()
         XCTAssertEqual(offset, [600, 0])
@@ -1732,7 +1745,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         let page = try await openProgressionPage(.leftToRightPages)
         try await page.emptyCommandWorldViewport()
 
-        let answer = try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: 5000)
+        let answer = try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: ProgressionPage.budgetBeyondTheTest)
 
         XCTAssertEqual(answer, ["miss", "viewportNotReady"])
         let offset = try await page.offset()
@@ -1769,7 +1782,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         try await page.emptyCommandWorldViewport()
         try await page.holdCommandWorldFrames()
 
-        let jump = Task { try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: 5000) }
+        let jump = Task { try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: ProgressionPage.budgetBeyondTheTest) }
         try await waitUntil("the jump waits for its viewport") {
             try await page.heldCommandWorldFrames() > 0
         }
@@ -1793,7 +1806,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         try await page.emptyCommandWorldViewport()
         try await page.holdCommandWorldFrames()
 
-        let jump = Task { try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: 5000) }
+        let jump = Task { try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: ProgressionPage.budgetBeyondTheTest) }
         try await waitUntil("the jump waits for its viewport") {
             try await page.heldCommandWorldFrames() > 0
         }
@@ -1830,13 +1843,12 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         try await page.emptyCommandWorldViewport()
         // The navigation's frame before its scroll arrives; its viewport wait's do not.
         try await page.holdCommandWorldFrames(afterDelivering: 1)
-        let budgetMilliseconds = 3000
-        let clock = ContinuousClock()
-        let started = clock.now
 
-        let answer = try await page.executeLocatorNavigation(budgetMilliseconds: budgetMilliseconds, toleratesLateFrames: false)
+        let navigation = Task {
+            try await page.executeLocatorNavigation(budgetMilliseconds: ProgressionPage.budgetBeyondTheTest, toleratesLateFrames: false)
+        }
+        let answer = try await answer(of: navigation, orFail: "The navigation waited out its deadline")
 
-        let elapsed = started.duration(to: clock.now)
         let framesLeft = try await page.framesLeftBeforeHolding()
         XCTAssertEqual(framesLeft, 0, "Setup: the navigation's frame before its scroll was not delivered")
         let widthReads = try await page.commandWorldViewportWidthReads()
@@ -1846,7 +1858,6 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         XCTAssertEqual(answer, ["miss", "paintTimeout"])
         let held = try await page.heldCommandWorldFrames()
         XCTAssertEqual(held, 1, "The viewport wait asked for another frame after its late one")
-        XCTAssertLessThan(elapsed, .milliseconds(budgetMilliseconds / 2), "The navigation waited out its deadline")
     }
 
     /// A locator navigation that tolerates late frames, as a spread placing
@@ -1861,7 +1872,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         try await page.holdCommandWorldFrames()
 
         let answer = try await page.executeLocatorNavigation(
-            budgetMilliseconds: EPUBLocatorCommandBridge.totalCommandDeadlineMilliseconds,
+            budgetMilliseconds: ProgressionPage.budgetBeyondTheTest,
             toleratesLateFrames: true
         )
 
@@ -1890,7 +1901,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
             let page = try await openProgressionPage(.leftToRightPages)
             try await page.runInCommandWorld(testCase.setup)
 
-            let answer = try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: 3000)
+            let answer = try await page.executeProgressionJump(to: 0.5, budgetMilliseconds: ProgressionPage.budgetBeyondTheTest)
 
             XCTAssertEqual(answer, ["miss", "geometryUnverifiable"], testCase.label)
         }
@@ -1900,21 +1911,17 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     func test_aNewerNavigationSupersedesAJumpWaitingToLand() async throws {
         let page = try await openProgressionPage(.leftToRightPages)
         try await page.register(EPUBSpreadFrameCapability())
-        let landing: Duration = .seconds(3)
-        try await page.landCommandWorldSmoothScrolls(after: landing)
-        let clock = ContinuousClock()
+        try await page.landCommandWorldSmoothScrolls(after: nil)
 
         let superseded = Task { try await page.jump(to: 0.5, animated: true) }
         try await waitUntil("the superseded jump asks for its scroll") {
             try await page.commandWorldScrollWrites() == 1
         }
-        let started = clock.now
         let newer = try await page.jump(to: 1)
-        let supersededResult = try await superseded.value
+        let supersededResult = try await answer(of: superseded, orFail: "The superseded jump waited for its landing")
 
         assertApplied(newer, "the newer jump")
         assertCancelled(supersededResult, "the superseded jump")
-        XCTAssertLessThan(started.duration(to: clock.now), .seconds(1), "The superseded jump waited for its landing")
     }
 
     /// A jump still lands when the page script dispatches its own `pagehide`.
@@ -1939,20 +1946,16 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     func test_cancellingAJumpWaitingToLandEndsItsWait() async throws {
         let page = try await openProgressionPage(.leftToRightPages)
         try await page.register(EPUBSpreadFrameCapability())
-        let landing: Duration = .seconds(3)
-        try await page.landCommandWorldSmoothScrolls(after: landing)
-        let clock = ContinuousClock()
+        try await page.landCommandWorldSmoothScrolls(after: nil)
 
         let jump = Task { try await page.jump(to: 0.5, animated: true) }
         try await waitUntil("the jump asks for its scroll") {
             try await page.commandWorldScrollWrites() == 1
         }
-        let cancelledAt = clock.now
         jump.cancel()
-        let result = try await jump.value
+        let result = try await answer(of: jump, orFail: "The cancelled jump waited for its landing")
 
         assertCancelled(result, "the cancelled jump")
-        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(1), "The cancelled jump waited for its landing")
     }
 
     /// The bridge's in-flight relay cancels a jump waiting for its landing, with
@@ -1961,21 +1964,16 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     func test_theInFlightRelayCancelsAJumpWaitingToLand() async throws {
         let page = try await openProgressionPage(.leftToRightPages)
         try await page.register(EPUBSpreadFrameCapability())
-        try await page.landCommandWorldSmoothScrolls(after: .seconds(3))
-        let clock = ContinuousClock()
+        try await page.landCommandWorldSmoothScrolls(after: nil)
 
         let jump = Task { try await page.jump(to: 0.5, animated: true) }
         try await waitUntil("the jump asks for its scroll") {
             try await page.commandWorldScrollWrites() == 1
         }
-        let relayedAt = clock.now
-        await page.bridge.cancelInFlightNavigation(
-            deadline: EPUBLocatorOperationDeadline(startingAt: relayedAt, budget: .seconds(1))
-        )
-        let result = try await jump.value
+        await page.bridge.cancelInFlightNavigation(deadline: ProgressionPage.deadlineBeyondTheTest())
+        let result = try await answer(of: jump, orFail: "The relayed jump waited for its landing")
 
         assertCancelled(result, "the relayed jump")
-        XCTAssertLessThan(relayedAt.duration(to: clock.now), .seconds(1), "The relayed jump waited for its landing")
     }
 
     /// A superseded jump that returns leaves its successor as the navigation
@@ -1983,27 +1981,22 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     func test_theRelayCancelsTheJumpThatSupersededAnother() async throws {
         let page = try await openProgressionPage(.leftToRightPages)
         try await page.register(EPUBSpreadFrameCapability())
-        try await page.landCommandWorldSmoothScrolls(after: .seconds(3))
-        let clock = ContinuousClock()
+        try await page.landCommandWorldSmoothScrolls(after: nil)
 
         let superseded = Task { try await page.jump(to: 0.5, animated: true) }
         try await waitUntil("the first jump asks for its scroll") {
             try await page.commandWorldScrollWrites() == 1
         }
         let successor = Task { try await page.jump(to: 1, animated: true) }
-        let supersededResult = try await superseded.value
+        let supersededResult = try await answer(of: superseded, orFail: "The superseded jump waited for its landing")
         try await waitUntil("the successor asks for its scroll") {
             try await page.commandWorldScrollWrites() == 2
         }
-        let relayedAt = clock.now
-        await page.bridge.cancelInFlightNavigation(
-            deadline: EPUBLocatorOperationDeadline(startingAt: relayedAt, budget: .seconds(1))
-        )
-        let successorResult = try await successor.value
+        await page.bridge.cancelInFlightNavigation(deadline: ProgressionPage.deadlineBeyondTheTest())
+        let successorResult = try await answer(of: successor, orFail: "The relayed successor waited for its landing")
 
         assertCancelled(supersededResult, "the superseded jump")
         assertCancelled(successorResult, "the relayed successor")
-        XCTAssertLessThan(relayedAt.duration(to: clock.now), .seconds(1), "The relayed successor waited for its landing")
     }
 
     private func assertApplied(
@@ -2022,6 +2015,27 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         line: UInt = #line
     ) {
         XCTAssertEqual(result.outcome, .cancelled, "Expected \(label) to be cancelled, got \(result)", file: file, line: line)
+    }
+
+    /// The answer of a call whose budget outlasts the test, failing with
+    /// `message` when it does not come: a call that waits for what the test
+    /// withholds would otherwise answer only once its budget ends.
+    private func answer<Value: Sendable>(
+        of call: Task<Value, any Error>,
+        orFail message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> Value {
+        let answered = XCTestExpectation(description: "the call answers")
+        Task {
+            _ = await call.result
+            answered.fulfill()
+        }
+        guard await XCTWaiter().fulfillment(of: [answered], timeout: 30) == .completed else {
+            XCTFail(message, file: file, line: line)
+            throw SetupTimeout()
+        }
+        return try await call.value
     }
 
     /// Polls `condition` for up to two seconds without failing: the caller
@@ -3024,7 +3038,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
 
     func test_fixedReplacementDiscardsTheUnpublishedPassage() async throws {
         let contents = heldTableOfContents()
-        let reader = try await openReader(layout: .fixed, minimumScreens: 0, tableOfContents: contents)
+        let reader = try await openReader(layout: .fixed, minimumScreens: 0, tableOfContents: contents, stoppingCaptureClock: true)
         try await reader.waitFor("opening calculation") { contents.wasAsked }
         let moved = await reader.navigator.goForward(options: NavigatorGoOptions(animated: false))
         XCTAssertTrue(moved)
@@ -3041,7 +3055,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     /// the reopen must still wait for its answer rather than land on the stale
     /// progression.
     func test_aReopenLandsOnTheSavedPassageRatherThanItsStaleProgression() async throws {
-        let first = try await openReader(progression: 0.5)
+        let first = try await openReader(progression: 0.5, stoppingCaptureClock: true)
         let passage = try XCTUnwrap(first.passage)
         let page = try await first.requireGeometry()
         let pageWidth = page.innerWidth / page.scrollWidth
@@ -3065,7 +3079,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     }
 
     func test_scrollingCaptureStartsAtTheClippedLine() async throws {
-        let reader = try await openReader(minimumScreens: 1, preferences: EPUBPreferences(scroll: true))
+        let reader = try await openReader(minimumScreens: 1, preferences: EPUBPreferences(scroll: true), stoppingCaptureClock: true)
         let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
         let number = try await spread.webView.callAsyncJavaScript("""
         const node=document.querySelectorAll('p')[8].firstChild;
@@ -3079,7 +3093,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     }
 
     func test_movementWhileTheMeasuredPassageIsOutstanding() async throws {
-        let reader = try await openReader()
+        let reader = try await openReader(stoppingCaptureClock: true)
         let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
         let observation = try XCTUnwrap(spread.builtLocationObservation)
         let initial = try XCTUnwrap(reader.passage)
@@ -3126,7 +3140,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
 
     func test_replacedObservationCannotSupplyAnOpeningPassage() async throws {
         let contents = HeldTableOfContents()
-        let reader = try await openReader(tableOfContents: contents)
+        let reader = try await openReader(tableOfContents: contents, stoppingCaptureClock: true)
         defer { contents.release() }
         let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
         try await reader.waitFor("opening sample") {
@@ -3147,7 +3161,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     /// budget deep in a very large resource, so the capture finds the page
     /// with a few layout reads and still starts at the leading caret.
     func test_aCaptureDeepInAVeryLargeResourceFindsThePageWithoutMeasuringWhatPrecedesIt() async throws {
-        let reader = try await openReader(progression: 0.9, paragraphs: 20000)
+        let reader = try await openReader(progression: 0.9, stoppingCaptureClock: true, paragraphs: 20000)
         let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
         let initial = try XCTUnwrap(reader.passage)
         _ = try await spread.webView.callAsyncJavaScript(
@@ -3211,7 +3225,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     }
 
     func test_repeatedMeasurementsReuseThePassageUntilTheTextChanges() async throws {
-        let reader = try await openReader()
+        let reader = try await openReader(stoppingCaptureClock: true)
         let spread = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
         let observation = try XCTUnwrap(spread.builtLocationObservation)
         let stamp = try XCTUnwrap(observation.currentObservation?.stamp)
@@ -3265,7 +3279,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         positioned: Bool = false,
         preferences: EPUBPreferences = EPUBPreferences(),
         holdingCommandWorldFrames: Bool = false,
-        aheadOfEveryBudget: Bool = false,
+        stoppingCaptureClock: Bool = false,
         imageOnly: Bool = false,
         savedPositionQuote: EPUBPositionQuote? = nil,
         paragraphs: Int = 160
@@ -3283,11 +3297,10 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         )
         let spy = LocationReportSpy()
         spy.holdsCommandWorldFrames = holdingCommandWorldFrames
+        spy.stopsCaptureClock = stoppingCaptureClock
         navigator.delegate = spy
-        // A test that holds the table of contents decides how long the calculation takes.
-        if aheadOfEveryBudget || tableOfContents != nil {
-            navigator.locatorClock = .aheadOfEveryBudget
-        }
+        navigator.spreadStabilityBudget = .beyondTheTest
+        navigator.locatorClock = .aheadOfEveryBudget
 
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
         window.rootViewController = navigator
@@ -3634,6 +3647,24 @@ private struct Reader {
         XCTAssertEqual(value as? Bool, true, "Setup: the command world has no frame request to hold")
     }
 
+    /// Drops the current spread's command world's timeouts from now, so no frame
+    /// of it is late however long it takes to arrive. Needs a reader opened
+    /// `holdingCommandWorldFrames`.
+    func dropCommandWorldTimeouts() async throws {
+        let webView = try XCTUnwrap(currentSpread?.webView, "Setup: no spread to drop timeouts in")
+        let value = try await webView.callAsyncJavaScript(
+            """
+            if (!globalThis.__deliverTimeout) { return false; }
+            globalThis.__dropsTimeouts = true;
+            return true;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: EPUBLocatorCommandBridge.contentWorld
+        )
+        XCTAssertEqual(value as? Bool, true, "Setup: the command world has no timeouts to drop")
+    }
+
     /// Polls the number of held frames the current spread's command world still
     /// waits on (requested, and neither delivered nor cancelled) until it
     /// satisfies `condition`.
@@ -3945,6 +3976,10 @@ private enum GeometryStub: CustomStringConvertible {
 @MainActor
 private final class ProgressionPage {
     nonisolated static let capability = "settled-location-test-capability"
+    /// In milliseconds. For a command whose test is not about its deadline, so
+    /// that a slow runner cannot end it. The command script refuses a budget
+    /// over ten minutes.
+    nonisolated static let budgetBeyondTheTest = 300_000
     static let frameHoldingScript = """
     globalThis.__deliverFrame = globalThis.requestAnimationFrame.bind(globalThis);
     globalThis.__cancelDeliveredFrame = globalThis.cancelAnimationFrame.bind(globalThis);
@@ -4072,6 +4107,10 @@ private final class ProgressionPage {
         }
     }
 
+    static func deadlineBeyondTheTest() -> EPUBLocatorOperationDeadline {
+        EPUBLocatorOperationDeadline(startingAt: ContinuousClock().now, budget: .milliseconds(budgetBeyondTheTest))
+    }
+
     /// Issues `capability` through the bridge's hand-off and waits for the
     /// page's main frame to register under it.
     func register(_ capability: EPUBSpreadFrameCapability) async throws {
@@ -4092,18 +4131,15 @@ private final class ProgressionPage {
         transportEvents.count { $0 == .slotAvailable }
     }
 
-    /// Starts a bridge read of this page's resource, by default with the full
-    /// budget from now.
+    /// Starts a bridge read of this page's resource, by default with a deadline
+    /// beyond the test.
     func startBridgeRead(
         until deadline: EPUBLocatorOperationDeadline? = nil,
         reportingTo outcomes: BridgeReadOutcomes
     ) throws -> EPUBLocatorCommandBridge.ProgressionReadStart {
         try bridge.readProgression(
             targetHREF: XCTUnwrap(AnyURL(string: "chapter.xhtml")),
-            deadline: deadline ?? EPUBLocatorOperationDeadline(
-                startingAt: ContinuousClock().now,
-                budget: .milliseconds(EPUBLocatorCommandBridge.totalCommandDeadlineMilliseconds)
-            ),
+            deadline: deadline ?? Self.deadlineBeyondTheTest(),
             completion: { outcomes.received.append($0) }
         )
     }
@@ -4401,7 +4437,7 @@ private final class ProgressionPage {
     }
 
     /// Jumps this page's resource to `progression` through the bridge, with
-    /// the full budget from now.
+    /// a deadline beyond the test.
     func jump(
         to progression: Double,
         animated: Bool = false,
@@ -4411,16 +4447,13 @@ private final class ProgressionPage {
             toProgression: progression,
             targetHREF: XCTUnwrap(AnyURL(string: targetHREF)),
             animated: animated,
-            deadline: EPUBLocatorOperationDeadline(
-                startingAt: ContinuousClock().now,
-                budget: .milliseconds(EPUBLocatorCommandBridge.totalCommandDeadlineMilliseconds)
-            )
+            deadline: Self.deadlineBeyondTheTest()
         )
     }
 
-    /// Makes the command world's smooth scrolls land after `delay` and starts
-    /// counting its scroll writes.
-    func landCommandWorldSmoothScrolls(after delay: Duration) async throws {
+    /// Makes the command world's smooth scrolls land after `delay`, or never
+    /// for `nil`, and starts counting its scroll writes.
+    func landCommandWorldSmoothScrolls(after delay: Duration?) async throws {
         try await landSmoothScrolls(after: delay, in: webView, world: EPUBLocatorCommandBridge.contentWorld)
     }
 
@@ -4429,11 +4462,11 @@ private final class ProgressionPage {
         try await countedScrollWrites(in: webView, world: EPUBLocatorCommandBridge.contentWorld)
     }
 
-    /// Gives the document no viewport size in the command world, restored
-    /// after `milliseconds` when given, and counts the reads of its width. A
-    /// timer restores it, so the restore does not wait on animation frames a
-    /// test holds.
-    func emptyCommandWorldViewport(restoringAfterMilliseconds milliseconds: Int? = nil) async throws {
+    /// Gives the document no viewport size in the command world, and counts the
+    /// reads of its width. With `heldFrame`, the size returns when the world
+    /// asks for that held frame, so a wait on held frames sees it after a known
+    /// number of its own frames rather than after a time.
+    func emptyCommandWorldViewport(restoringAtHeldFrame heldFrame: Int? = nil) async throws {
         try await runInCommandWorld(
             """
             globalThis.__viewportWidthReads = 0;
@@ -4444,30 +4477,9 @@ private final class ProgressionPage {
                 },
                 configurable: true,
             });
-            if (milliseconds !== null) {
-                setTimeout(() => {
-                    globalThis.__heldFramesAtViewportRestore = globalThis.__heldFrames?.length ?? 0;
-                    delete document.documentElement.clientWidth;
-                }, milliseconds);
-            }
-            """,
-            arguments: ["milliseconds": milliseconds.map { $0 as Any } ?? NSNull()]
-        )
-    }
-
-    /// Gives the document no viewport size in the command world until it asks
-    /// for its `heldFrame`th held frame, so a wait on held frames sees the size
-    /// return after a known number of its own frames rather than after a time.
-    func emptyCommandWorldViewport(restoringAtHeldFrame heldFrame: Int) async throws {
-        try await runInCommandWorld(
-            """
-            Object.defineProperty(document.documentElement, "clientWidth", {
-                get() { return 0; },
-                configurable: true,
-            });
             globalThis.__restoreViewportAtHeldFrame = heldFrame;
             """,
-            arguments: ["heldFrame": heldFrame]
+            arguments: ["heldFrame": heldFrame.map { $0 as Any } ?? NSNull()]
         )
     }
 
@@ -4482,7 +4494,7 @@ private final class ProgressionPage {
     }
 
     /// How often the command world read the width
-    /// `emptyCommandWorldViewport(restoringAfterMilliseconds:)` emptied.
+    /// `emptyCommandWorldViewport(restoringAtHeldFrame:)` emptied.
     func commandWorldViewportWidthReads() async throws -> Int {
         let value = try await webView.callAsyncJavaScript(
             "return globalThis.__viewportWidthReads ?? 0;",
@@ -4542,12 +4554,12 @@ private final class ProgressionPage {
                     documentEpoch: 0,
                     operationKind: "navigation",
                     sequence: 2,
-                    budgetMilliseconds: 5000,
+                    budgetMilliseconds,
                 }
             );
             return [result.outcome, result.reasonCode];
             """,
-            arguments: [:],
+            arguments: ["budgetMilliseconds": Self.budgetBeyondTheTest],
             in: nil,
             contentWorld: EPUBLocatorCommandBridge.contentWorld
         )
@@ -4570,7 +4582,7 @@ private final class ProgressionPage {
                 documentEpoch: 0,
                 operationKind: "navigation",
                 sequence: 1,
-                budgetMilliseconds: 10000,
+                budgetMilliseconds,
             };
             const payload = JSON.stringify({
                 href: "chapter.xhtml",
@@ -4586,7 +4598,7 @@ private final class ProgressionPage {
             const result = await navigation;
             return [invalidated, result.outcome, result.reasonCode];
             """,
-            arguments: [:],
+            arguments: ["budgetMilliseconds": Self.budgetBeyondTheTest],
             in: nil,
             contentWorld: EPUBLocatorCommandBridge.contentWorld
         )
@@ -4623,7 +4635,7 @@ private final class ProgressionPage {
     }
 
     /// How many animation frames the command world had been held from when
-    /// `emptyCommandWorldViewport(restoringAfterMilliseconds:)` restored the
+    /// `emptyCommandWorldViewport(restoringAtHeldFrame:)` restored the
     /// viewport: the viewport wait's alone, before any landing frame.
     func heldCommandWorldFramesAtViewportRestore() async throws -> Int {
         let value = try await webView.callAsyncJavaScript(
@@ -4659,12 +4671,12 @@ private final class ProgressionPage {
                     documentEpoch: 0,
                     operationKind: "navigation",
                     sequence: 1,
-                    budgetMilliseconds: 10000,
+                    budgetMilliseconds,
                 }
             );
             return [result.outcome, scrollX];
             """,
-            arguments: ["progression": progression],
+            arguments: ["progression": progression, "budgetMilliseconds": Self.budgetBeyondTheTest],
             in: nil,
             contentWorld: EPUBLocatorCommandBridge.contentWorld
         ) as? [Any]
@@ -4794,7 +4806,7 @@ private final class ProgressionPage {
                 documentEpoch: 0,
                 operationKind: "navigation",
                 sequence,
-                budgetMilliseconds: 10000,
+                budgetMilliseconds,
             };
             const pending = readerLocatorCommands.execute(
                 { kind: "navigateLocator", payload: locator, animated: false, toleratesLateFrames: false },
@@ -4812,6 +4824,7 @@ private final class ProgressionPage {
                 "locator": Self.elementLocator,
                 "companionKind": companionKind,
                 "capability": capability,
+                "budgetMilliseconds": Self.budgetBeyondTheTest,
             ],
             in: nil,
             contentWorld: EPUBLocatorCommandBridge.contentWorld
@@ -5174,6 +5187,9 @@ private final class LocationReportSpy: EPUBNavigatorDelegate, EPUBPositionQuoteO
     private var pending: (predicate: (Locator) -> Bool, expectation: XCTestExpectation)?
     private var armedIndex = 0
     var holdsCommandWorldFrames = false
+    /// Stops the clock the page reads in the command world, so a slow page
+    /// cannot run a passage capture out of its 50 ms.
+    var stopsCaptureClock = false
 
     /// Every location delivered since the last expectation was armed.
     var locationsSinceArming: [Locator] {
@@ -5222,21 +5238,31 @@ private final class LocationReportSpy: EPUBNavigatorDelegate, EPUBPositionQuoteO
     func navigator(_ navigator: Navigator, presentError error: NavigatorError) {}
 
     /// Installs the frame request `ProgressionPage.frameHoldingScript` holds
-    /// ahead of the command script, which binds the request when it loads.
+    /// and the stopped capture clock ahead of the command script, which binds
+    /// the request when it loads.
     func navigator(_ navigator: EPUBNavigatorViewController, setupUserScripts userContentController: WKUserContentController) {
-        guard holdsCommandWorldFrames else {
+        var sources: [String] = []
+        if holdsCommandWorldFrames {
+            sources.append(ProgressionPage.frameHoldingScript)
+        }
+        if stopsCaptureClock {
+            sources.append("Performance.prototype.now = () => 0;")
+        }
+        guard !sources.isEmpty else {
             return
         }
         // Copied element by element: `userScripts` bridges the controller's own
         // list, which each addition below grows.
         let scripts = userContentController.userScripts.map { $0 }
         userContentController.removeAllUserScripts()
-        userContentController.addUserScript(WKUserScript(
-            source: ProgressionPage.frameHoldingScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false,
-            in: EPUBLocatorCommandBridge.contentWorld
-        ))
+        for source in sources {
+            userContentController.addUserScript(WKUserScript(
+                source: source,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false,
+                in: EPUBLocatorCommandBridge.contentWorld
+            ))
+        }
         for script in scripts {
             userContentController.addUserScript(script)
         }
