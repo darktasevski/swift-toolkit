@@ -1085,7 +1085,11 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     /// `ContinuousClock()` read per rung: scattered reads are individually correct
     /// but collectively unsubstitutable, so nothing below could be driven to its
     /// deadline in a test without waiting out the real budget.
-    let locatorClock: EPUBMonotonicClock = .continuous
+    ///
+    /// Variable for tests only: set it before the view loads. A navigation reads
+    /// it when it starts, but the location publication keeps the one it is first
+    /// built with.
+    var locatorClock: EPUBMonotonicClock = .continuous
 
     /// The deadline for one whole decoration operation — an apply/rollback
     /// transaction, or a replay sweep — rather than one per affected resource.

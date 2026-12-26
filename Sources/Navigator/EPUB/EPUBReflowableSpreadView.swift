@@ -35,6 +35,10 @@ final class EPUBScrollAnimationCoordinator {
 
     private var pendingRequest: Request?
 
+    /// How long a wait lasts without a scroll-quiet signal. Variable for tests
+    /// only, so one that checks the signal does not race this timer.
+    var fallbackDelay: Duration = .milliseconds(800)
+
     var hasPendingRequest: Bool {
         pendingRequest != nil
     }
@@ -68,8 +72,8 @@ final class EPUBScrollAnimationCoordinator {
                 previous?.resume()
                 pendingRequest = request
 
-                Task { @MainActor [weak self, weak request] in
-                    try? await Task.sleep(seconds: 0.8)
+                Task { @MainActor [weak self, weak request, fallbackDelay] in
+                    try? await Task.sleep(for: fallbackDelay)
                     guard let self, let request else { return }
                     fallBack(request)
                 }
