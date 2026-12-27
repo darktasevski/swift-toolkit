@@ -2837,6 +2837,7 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
     /// the place the turn commits, not the one before it.
     func test_aPendingCommitWaitReturnsWhereATurnIntoAnotherResourceCommits() async throws {
         let contents = HeldTableOfContents()
+        defer { contents.release() }
         let reader = try await openReader(at: Self.nextChapterHREF, minimumScreens: 1, tableOfContents: contents)
         let opening = try XCTUnwrap(reader.currentSpread)
         try await reader.waitFor("a calculation of the opening page") { contents.wasAsked }
@@ -2850,11 +2851,14 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         let wait = Task { @MainActor in
             result.commit = await reader.navigator.awaitPendingLocationCommit()
         }
-        try await ContinuousClock().sleep(for: .milliseconds(300))
+        defer { wait.cancel() }
+        try await reader.waitFor("the commit wait to enter or return") {
+            reader.navigator.locationPublication.commitWaiterCount == 1 || result.commit != nil
+        }
         XCTAssertNil(result.commit, "The wait ended while the turn's calculation was held")
 
         contents.release()
-        await wait.value
+        try await reader.waitFor("the commit after releasing the table of contents") { result.commit != nil }
 
         let commit = try XCTUnwrap(result.commit)
         let location = try XCTUnwrap(commit.location)
