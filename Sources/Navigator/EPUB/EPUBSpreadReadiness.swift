@@ -306,8 +306,8 @@ final class EPUBSpreadReadiness {
     }
 
     /// Finishes a runtime write against the retained frame capability.
-    /// Supersession and a position miss leave the document current, so they
-    /// release; only a write failure fails it. A writer joined to an
+    /// A cancelled, superseded or missed position leaves the document current,
+    /// so it releases; only a write failure fails it. A writer joined to an
     /// initialization cannot publish `.ready` while the root lease is held.
     func finishMutation(
         _ lease: WriterLease,

@@ -132,12 +132,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     /// Internal so `EPUBSpreadViewCommandOutcomeTests` and
     /// `EPUBSettledLocationReportingTests` can read how an animation settled.
     let scrollAnimationCoordinator = EPUBScrollAnimationCoordinator()
-    private final class PositionCommandOwnership {
-        var isSupersessionAcknowledged = false
-    }
-
     private struct PositionCommandEntry {
-        let ownership: PositionCommandOwnership
+        let id: UUID
         let task: Task<PageTurnOutcome, Never>
     }
 
@@ -579,17 +575,9 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         initialValue: .location(PendingLocation(location: .start, animated: false))
     )
 
-    func acknowledgeCommandSupersession() {
-        activePositionCommand?.ownership.isSupersessionAcknowledged = true
-    }
-
     override func cancelInFlightCommandForUserInteraction() {
-        // The user grabbed the page: acknowledge the active command as
-        // superseded so it releases its lease cleanly (the document stays
-        // command-ready at the user's new spot rather than failing), then cancel
-        // it. The command surfaces `.cancelled`, so no fallback scroll fights
-        // the gesture. Idle when nothing is in flight.
-        acknowledgeCommandSupersession()
+        // The user grabbed the page. The command surfaces `.cancelled`, so no
+        // fallback scroll fights the gesture. Idle when nothing is in flight.
         activePositionCommand?.task.cancel()
     }
 
@@ -661,57 +649,44 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         pendingPositionMutation.update(command)
 
         let predecessor = activePositionCommand?.task
-        activePositionCommand?.ownership.isSupersessionAcknowledged = true
         predecessor?.cancel()
 
-        let ownership = PositionCommandOwnership()
-        let task = Task { @MainActor [weak self, ownership] in
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
             if let predecessor {
                 _ = await predecessor.value
             }
             guard let self else { return PageTurnOutcome.cancelled }
-            let outcome = await self.executePositionCommand(ownership: ownership)
+            let outcome = await self.executePositionCommand()
             // Only the latest command's settlement asks for the final sample.
-            if self.activePositionCommand?.ownership === ownership {
+            if self.activePositionCommand?.id == id {
                 self.activePositionCommand = nil
                 self.locationObservation.grant(.commandSettlement)
             }
             return outcome
         }
-        activePositionCommand = PositionCommandEntry(
-            ownership: ownership,
-            task: task
-        )
+        activePositionCommand = PositionCommandEntry(id: id, task: task)
 
         return await withTaskCancellationHandler {
             let outcome = await task.value
             guard Task.isCancelled else { return outcome }
-            cancelPositionCommand(ownedBy: ownership)
+            cancelPositionCommand(id)
             _ = await task.value
             return .cancelled
         } onCancel: {
-            Task { @MainActor [weak self, ownership] in
-                self?.cancelPositionCommand(ownedBy: ownership)
+            Task { @MainActor [weak self] in
+                self?.cancelPositionCommand(id)
             }
         }
     }
 
-    private func cancelPositionCommand(
-        ownedBy ownership: PositionCommandOwnership
-    ) {
-        guard activePositionCommand?.ownership === ownership else { return }
+    private func cancelPositionCommand(_ id: UUID) {
+        guard activePositionCommand?.id == id else { return }
         activePositionCommand?.task.cancel()
     }
 
-    private func executePositionCommand(
-        ownership: PositionCommandOwnership
-    ) async -> PageTurnOutcome {
-        guard !Task.isCancelled else {
-            if !ownership.isSupersessionAcknowledged {
-                readiness.invalidate()
-            }
-            return .cancelled
-        }
+    private func executePositionCommand() async -> PageTurnOutcome {
+        guard !Task.isCancelled else { return .cancelled }
         guard let writerLease = readiness.acquirePositionWriter() else {
             return Task.isCancelled ? .cancelled : .failed
         }
@@ -728,7 +703,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         if succeeded {
             mutationOutcome = .succeeded
         } else if Task.isCancelled {
-            mutationOutcome = ownership.isSupersessionAcknowledged ? .superseded : .failed
+            mutationOutcome = .superseded
         } else {
             mutationOutcome = .positionMiss
         }

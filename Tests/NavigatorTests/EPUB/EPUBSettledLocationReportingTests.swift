@@ -1013,6 +1013,116 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         return try XCTUnwrap(reader.navigator.currentSelection?.locator)
     }
 
+    // MARK: - Commands that interrupt a placement
+
+    /// After a jump, the chapter it left is placed again as a neighbor. A jump
+    /// back that interrupts that placement lands, in pages and in scroll.
+    func test_aJumpBackIntoANeighborStillBeingPlacedLands() async throws {
+        for scroll in [false, true] {
+            let (reader, chapter) = try await openReaderPlacingTheLongChapterAsANeighbor(scroll: scroll)
+            var started = false
+            let jump = Task {
+                started = true
+                return await reader.navigator.goToLocator(Self.middleOfTheLongChapter, options: NavigatorGoOptions(animated: false))
+            }
+            try await reader.waitFor("the jump back to start") { started }
+            try await releasePageFrames(in: chapter)
+
+            let outcome = await jump.value
+            XCTAssertEqual(outcome, .succeeded, "scroll: \(scroll), readiness: \(chapter.readiness.state)")
+            XCTAssertTrue(reader.currentSpread === chapter, "scroll: \(scroll)")
+        }
+    }
+
+    /// A page turn back into a chapter that is still being placed shows it.
+    func test_aPageTurnBackIntoANeighborStillBeingPlacedLands() async throws {
+        let (reader, chapter) = try await openReaderPlacingTheLongChapterAsANeighbor(scroll: false)
+        var started = false
+        let turn = Task {
+            started = true
+            return await reader.navigator.goBackward(options: NavigatorGoOptions(animated: false))
+        }
+        try await reader.waitFor("the turn back to start") { started }
+        try await releasePageFrames(in: chapter)
+
+        let moved = await turn.value
+        XCTAssertTrue(moved, "readiness: \(chapter.readiness.state)")
+        XCTAssertTrue(reader.currentSpread === chapter)
+    }
+
+    /// A host that cancels its own jump has no replacement for it, and the
+    /// chapter still takes the next jump.
+    func test_aJumpTheHostCancelsLeavesItsChapterReachable() async throws {
+        let reader = try await openReader()
+        let chapter = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        try await holdPageFrames(in: chapter)
+        let cancelled = Task {
+            await reader.navigator.goToLocator(Self.middleOfTheLongChapter, options: NavigatorGoOptions(animated: false))
+        }
+        try await reader.waitFor("the jump to be placing the chapter") { !chapter.readiness.isCommandReady }
+        cancelled.cancel()
+        // The page is still held, so only the cancellation can end the jump.
+        try await reader.waitFor("the cancelled jump to release the chapter") { chapter.readiness.isCommandReady }
+        try await releasePageFrames(in: chapter)
+        let cancelledOutcome = await cancelled.value
+        XCTAssertEqual(cancelledOutcome, .cancelled)
+
+        let next = await reader.navigator.goToLocator(Self.middleOfTheLongChapter, options: NavigatorGoOptions(animated: false))
+        XCTAssertEqual(next, .succeeded, "readiness: \(chapter.readiness.state)")
+    }
+
+    private static let middleOfTheLongChapter = Locator(
+        href: longChapterHREF.anyURL,
+        mediaType: .html,
+        locations: Locator.Locations(progression: 0.5)
+    )
+
+    /// Opens on the long chapter and jumps to the next one, with the long
+    /// chapter's placement as its neighbor held at its layout wait.
+    private func openReaderPlacingTheLongChapterAsANeighbor(
+        scroll: Bool
+    ) async throws -> (Reader, EPUBReflowableSpreadView) {
+        let reader = try await openReader(minimumScreens: 1, preferences: EPUBPreferences(scroll: scroll))
+        let chapter = try XCTUnwrap(reader.currentSpread as? EPUBReflowableSpreadView)
+        try await holdPageFrames(in: chapter)
+        let left = await reader.navigator.goToLocator(
+            Locator(href: Self.nextChapterHREF.anyURL, mediaType: .html),
+            options: NavigatorGoOptions(animated: false)
+        )
+        XCTAssertEqual(left, .succeeded, "Setup: the jump to the next chapter did not land")
+        try await reader.waitFor("the long chapter's placement as a neighbor") { chapter.hasActivePositionCommand }
+        return (reader, chapter)
+    }
+
+    /// Holds the animation frames the page asks for, so a command stays at its
+    /// layout wait until `releasePageFrames(in:)`.
+    private func holdPageFrames(in spread: EPUBSpreadView) async throws {
+        _ = try await spread.webView.callAsyncJavaScript(
+            """
+            window.__deliverPageFrame = window.requestAnimationFrame.bind(window);
+            window.__heldPageFrames = [];
+            window.requestAnimationFrame = callback => window.__heldPageFrames.push(callback);
+            return true;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+    }
+
+    private func releasePageFrames(in spread: EPUBSpreadView) async throws {
+        _ = try await spread.webView.callAsyncJavaScript(
+            """
+            window.requestAnimationFrame = window.__deliverPageFrame;
+            window.__heldPageFrames.forEach(callback => window.requestAnimationFrame(callback));
+            return true;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+    }
+
     // MARK: - Locator navigation into another resource
 
     /// The navigator settles at a hop into another resource, and the hopped-to
