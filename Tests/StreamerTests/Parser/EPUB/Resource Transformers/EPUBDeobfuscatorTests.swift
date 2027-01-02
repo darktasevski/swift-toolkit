@@ -1,5 +1,5 @@
 //
-//  Copyright 2026 Readium Foundation. All rights reserved.
+//  Copyright 2027 Readium Foundation. All rights reserved.
 //  Use of this source code is governed by the BSD-style license
 //  available in the top-level LICENSE file of the project.
 //
@@ -40,6 +40,12 @@ class EPUBDeobfuscatorTests: XCTestCase {
         sut = try self.sut(publicationID: "", resourcePath: "nav.xhtml", algorithm: "http://www.idpf.org/2008/embedding")
         result = await sut.deobfuscate()
         XCTAssertEqual(result, .success(file))
+    }
+
+    func testPublicationIDWithoutAnAdobeKey() async throws {
+        let sut = try sut(publicationID: "zz", resourcePath: "nav.xhtml", algorithm: "http://ns.adobe.com/pdf/enc#RC")
+        let result = await sut.deobfuscate()
+        XCTAssertEqual(result, .success(fixtures.data(at: "nav.xhtml")))
     }
 
     private func sut(

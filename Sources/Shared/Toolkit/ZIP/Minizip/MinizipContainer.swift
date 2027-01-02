@@ -1,5 +1,5 @@
 //
-//  Copyright 2026 Readium Foundation. All rights reserved.
+//  Copyright 2027 Readium Foundation. All rights reserved.
 //  Use of this source code is governed by the BSD-style license
 //  available in the top-level LICENSE file of the project.
 //
@@ -24,6 +24,10 @@ final class MinizipContainer: Container, Loggable {
         defer { try? zipFile.close() }
 
         do {
+            let handle = try FileHandle(forReadingFrom: file.url)
+            defer { try? handle.close() }
+            let archiveLength = try handle.seekToEnd()
+
             var entries = [RelativeURL: MinizipEntryMetadata]()
 
             try zipFile.goToFirstEntry()
@@ -36,7 +40,12 @@ final class MinizipContainer: Container, Loggable {
                         // so reads can locate it verbatim in the archive — some
                         // archives store leading-slash names (e.g. `/001.jpg`)
                         // that `unzLocateFile` only matches exactly.
-                        entries[url] = MinizipEntryMetadata(path: path, length: length, compressedLength: compressedLength)
+                        entries[url] = MinizipEntryMetadata(
+                            path: path,
+                            length: length,
+                            compressedLength: compressedLength,
+                            archiveLength: archiveLength
+                        )
                     }
                 case .directory:
                     // Directories are ignored
@@ -82,8 +91,29 @@ private struct MinizipEntryMetadata {
     /// which may differ from its normalized lookup key (e.g. a leading slash).
     /// Used to locate the entry verbatim when reading.
     let path: String
-    let length: UInt64
-    let compressedLength: UInt64?
+
+    /// The sizes the entry declares, or a failure when they pass the archive's length or deflate's
+    /// limit. A size that passes can still be false, so `stream` reserves nothing by it.
+    let sizes: ReadResult<Sizes>
+
+    struct Sizes {
+        let length: UInt64
+        let compressedLength: UInt64?
+    }
+
+    /// Deflate encodes at most 258 bytes in two bits.
+    private static let maximumDeflateRatio: UInt64 = 1032
+
+    init(path: String, length: UInt64, compressedLength: UInt64?, archiveLength: UInt64) {
+        self.path = path
+
+        let storedLength = compressedLength ?? length
+        let isPossible = storedLength <= archiveLength
+            && length <= storedLength * Self.maximumDeflateRatio
+        sizes = isPossible
+            ? .success(Sizes(length: length, compressedLength: compressedLength))
+            : .failure(.decoding("The ZIP entry declares a size its data cannot hold"))
+    }
 }
 
 private actor MinizipResource: Resource, Loggable {
@@ -113,26 +143,37 @@ private actor MinizipResource: Resource, Loggable {
     let sourceURL: AbsoluteURL? = nil
 
     func estimatedLength() async -> ReadResult<UInt64?> {
-        .success(metadata.length)
+        metadata.sizes.map(\.length)
     }
 
     func properties() async -> ReadResult<ResourceProperties> {
-        .success(ResourceProperties {
-            $0.filename = RelativeURL(path: entryPath)?.lastPathSegment
-            $0.archive = ArchiveProperties(
-                entryLength: metadata.compressedLength ?? metadata.length,
-                isEntryCompressed: metadata.compressedLength != nil
-            )
-        })
+        metadata.sizes.map { sizes in
+            ResourceProperties {
+                $0.filename = RelativeURL(path: entryPath)?.lastPathSegment
+                $0.archive = ArchiveProperties(
+                    entryLength: sizes.compressedLength ?? sizes.length,
+                    isEntryCompressed: sizes.compressedLength != nil
+                )
+            }
+        }
     }
 
     func stream(range: Range<UInt64>?, consume: @escaping (Data) -> Void) async -> ReadResult<Void> {
-        let range = range ?? 0 ..< metadata.length
+        let length: UInt64
+        switch metadata.sizes {
+        case let .success(sizes):
+            length = sizes.length
+        case let .failure(error):
+            return .failure(error)
+        }
+        let range = (range ?? 0 ..< length).clamped(to: 0 ..< length)
 
         return await zipFile().flatMap { zipFile in
             do {
                 try zipFile.openEntry(at: entryPath, offset: range.lowerBound)
-                try consume(zipFile.readFromCurrentOffset(length: UInt64(range.count)))
+                try zipFile.readFromCurrentOffset(length: range.upperBound - range.lowerBound) { bytes, count in
+                    consume(Data(bytes: bytes, count: Int(count)))
+                }
                 return .success(())
             } catch {
                 return .failure(.wrap(error) ?? .decoding(error))
@@ -235,7 +276,8 @@ private final class MinizipFile {
 
     /// Reads the metadata of the entry at the current offset in the archive.
     func entryMetadataAtCurrentOffset() throws -> Entry {
-        let filenameMaxSize = 1024
+        // The longest name a ZIP can hold, and the zero that ends it.
+        let filenameMaxSize = Int(UInt16.max) + 1
         var fileInfo = unz_file_info64()
         let filename = UnsafeMutablePointer<CChar>.allocate(capacity: filenameMaxSize)
         defer {
@@ -289,19 +331,6 @@ private final class MinizipFile {
         // For non-compressed entries, we can seek directly in the content.
         // FIXME: https://github.com/readium/r2-shared-swift/issues/98
 //        return execute { return unzseek64(archive, offset, SEEK_CUR) }
-    }
-
-    /// Reads the given `length` of data at the current offset in the archive.
-    func readFromCurrentOffset(length: UInt64) throws -> Data {
-        guard length > 0 else {
-            return Data()
-        }
-
-        var data = Data(capacity: Int(length))
-        try readFromCurrentOffset(length: length) { bytes, length in
-            data.append(bytes, count: Int(length))
-        }
-        return data
     }
 
     typealias Consumer = (_ bytes: UnsafePointer<UInt8>, _ length: UInt64) -> Void
