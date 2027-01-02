@@ -1,5 +1,5 @@
 //
-//  Copyright 2026 Readium Foundation. All rights reserved.
+//  Copyright 2027 Readium Foundation. All rights reserved.
 //  Use of this source code is governed by the BSD-style license
 //  available in the top-level LICENSE file of the project.
 //
@@ -187,6 +187,135 @@ class MinizipContainerTests: XCTestCase {
         let data = try await entry.read(range: 35000 ..< 35010).get()
 
         XCTAssertEqual(String(data: data, encoding: .utf8), "0123456789")
+    }
+
+    /// 2^46 bytes are more than `Data` can hold, and 2^63 does not fit `Int`.
+    func testReadEntryDeclaringMoreThanItsDataCanHoldFails() async throws {
+        for exponent in [46, 62, 63] {
+            let entry = try await forgedEntry(length: 1 << exponent)
+            await AssertDecodingError(entry.read(), "read, 2^\(exponent)")
+            await AssertDecodingError(entry.read(range: 0 ..< 4), "ranged read, 2^\(exponent)")
+            await AssertDecodingError(entry.estimatedLength(), "length, 2^\(exponent)")
+        }
+    }
+
+    /// The compressed size is checked too: a reflowable chapter's page count is derived from it.
+    func testEntryDeclaringMoreDataThanTheArchiveHoldsHasNoProperties() async throws {
+        let entry = try await forgedEntry(length: 10, compressedLength: 1 << 62)
+        await AssertDecodingError(entry.properties(), "properties")
+        await AssertDecodingError(entry.read(), "read")
+    }
+
+    func testStoredEntryDeclaringMoreThanTheArchiveHoldsFails() async throws {
+        let entry = try await forgedEntry(length: 1 << 62, compressedLength: 1 << 62, isStored: true)
+        await AssertDecodingError(entry.read(), "read")
+        await AssertDecodingError(entry.properties(), "properties")
+    }
+
+    func testReadEntryAtTheDeflateLimitReadsWhole() async throws {
+        let content = Data(repeating: 0x20, count: 8 * 1024 * 1024)
+        let deflated = try (content as NSData).compressed(using: .zlib) as Data
+        XCTAssertGreaterThan(content.count / deflated.count, 1000, "Setup: close to the 1032:1 limit")
+
+        let entry = try await entry(ofArchive: zip(
+            data: deflated,
+            crc32: 0x693A_1888,
+            length: UInt64(content.count),
+            compressedLength: UInt64(deflated.count)
+        ))
+
+        let data = try await entry.read().get()
+        XCTAssertEqual(data, content)
+
+        // A size within the limit can still be false, so no buffer may be as large as it says.
+        var largestChunk = 0
+        try await entry.stream { largestChunk = max(largestChunk, $0.count) }.get()
+        XCTAssertEqual(largestChunk, 32 * 1024)
+    }
+
+    func testReadRangePastTheEndStopsAtTheEnd() async throws {
+        let container = try await container(for: "test.zip")
+        let entry = try XCTUnwrap(try container[XCTUnwrap(AnyURL(path: "A folder/Sub.folder%/file.txt"))])
+        let whole = try await entry.read().get()
+
+        let data = try await entry.read(range: 2 ..< .max).get()
+
+        XCTAssertEqual(data, whole.dropFirst(2))
+    }
+
+    func testEntryWithALongNameIsListed() async throws {
+        let name = String(repeating: "a", count: 1500) + ".txt"
+        let content = Data("0123456789".utf8)
+        let entry = try await entry(
+            ofArchive: zip(name: name, data: content, crc32: 0xA684_C7C6, length: 10, compressedLength: 10, isStored: true),
+            named: name
+        )
+
+        let length = try await entry.estimatedLength().get()
+
+        XCTAssertEqual(length, 10)
+    }
+
+    private func AssertDecodingError<T>(
+        _ result: ReadResult<T>,
+        _ message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard case .failure(.decoding) = result else {
+            return XCTFail("Expected a decoding error: \(message)", file: file, line: line)
+        }
+    }
+
+    /// A single entry of "0123456789" whose headers declare the given sizes.
+    private func forgedEntry(
+        length: UInt64,
+        compressedLength: UInt64? = nil,
+        isStored: Bool = false
+    ) async throws -> Resource {
+        let content = Data("0123456789".utf8)
+        let data = try isStored ? content : (content as NSData).compressed(using: .zlib) as Data
+        return try await entry(ofArchive: zip(
+            data: data,
+            crc32: 0xA684_C7C6,
+            length: length,
+            compressedLength: compressedLength ?? UInt64(data.count),
+            isStored: isStored
+        ))
+    }
+
+    private func entry(ofArchive archive: Data, named name: String = "a.txt") async throws -> Resource {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
+        try archive.write(to: url)
+        addTeardownBlock { try FileManager.default.removeItem(at: url) }
+        let container = try await MinizipContainer.make(file: XCTUnwrap(FileURL(url: url))).get()
+        return try XCTUnwrap(container[XCTUnwrap(AnyURL(string: name))])
+    }
+
+    /// A ZIP64 archive with one entry whose sizes are written as given.
+    private func zip(
+        name: String = "a.txt",
+        data: Data,
+        crc32: UInt32,
+        length: UInt64,
+        compressedLength: UInt64,
+        isStored: Bool = false
+    ) -> Data {
+        func le<T: FixedWidthInteger>(_ value: T) -> Data {
+            withUnsafeBytes(of: value.littleEndian) { Data($0) }
+        }
+        let name = Data(name.utf8)
+        let zip64 = le(UInt16(1)) + le(UInt16(16)) + le(length) + le(compressedLength)
+        let common = le(UInt16(45)) + le(UInt16(0)) + le(UInt16(isStored ? 0 : 8)) + le(UInt32(0))
+            + le(crc32) + le(UInt32.max) + le(UInt32.max)
+            + le(UInt16(name.count)) + le(UInt16(zip64.count))
+
+        let local = le(UInt32(0x0403_4B50)) + common + name + zip64 + data
+        let central = le(UInt32(0x0201_4B50)) + le(UInt16(45)) + common
+            + le(UInt16(0)) + le(UInt16(0)) + le(UInt16(0)) + le(UInt32(0)) + le(UInt32(0)) + name + zip64
+        let end = le(UInt32(0x0605_4B50)) + le(UInt16(0)) + le(UInt16(0)) + le(UInt16(1)) + le(UInt16(1))
+            + le(UInt32(central.count)) + le(UInt32(local.count)) + le(UInt16(0))
+        return local + central + end
     }
 
     private func AssertEntry(
