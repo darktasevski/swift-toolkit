@@ -1,5 +1,5 @@
 //
-//  Copyright 2026 Readium Foundation. All rights reserved.
+//  Copyright 2027 Readium Foundation. All rights reserved.
 //  Use of this source code is governed by the BSD-style license
 //  available in the top-level LICENSE file of the project.
 //
@@ -42,6 +42,10 @@ final class EPUBDeobfuscator {
         }
 
         let key = algorithm.key(for: publicationId)
+        // An identifier with no hexadecimal pair makes no Adobe key.
+        guard !key.isEmpty else {
+            return resource
+        }
         return EPUBDeobfuscatingResource(resource: resource, algorithm: algorithm, key: key)
     }
 
@@ -51,7 +55,6 @@ final class EPUBDeobfuscator {
         private let key: [UInt8]
 
         init(resource: Resource, algorithm: ObfuscationAlgorithm, key: [UInt8]) {
-            assert(key.count > 0)
             self.resource = resource
             self.algorithm = algorithm
             self.key = key
