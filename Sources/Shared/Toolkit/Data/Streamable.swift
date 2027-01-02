@@ -1,5 +1,5 @@
 //
-//  Copyright 2026 Readium Foundation. All rights reserved.
+//  Copyright 2027 Readium Foundation. All rights reserved.
 //  Use of this source code is governed by the BSD-style license
 //  available in the top-level LICENSE file of the project.
 //
@@ -48,12 +48,11 @@ public extension Streamable {
     ///
     /// When `range` is null, the whole content is returned. Out-of-range
     /// indexes are clamped to the available length automatically.
+    ///
+    /// Fails with ``ReadError/outOfMemory(_:)`` past 1 GiB, or sooner when the
+    /// bytes do not fit in the available memory. Use `stream` for more.
     func read(range: Range<UInt64>?) async -> ReadResult<Data> {
-        var data = Data()
-        let result = await stream(range: range) {
-            data += $0
-        }
-        return result.map { data }
+        await read(range: range, limit: { readLimit(availableMemory: os_proc_available_memory()) })
     }
 
     /// Reads the whole content as a `String`.
@@ -87,6 +86,39 @@ public extension Streamable {
     func readAsJSONObject(options: JSONSerialization.ReadingOptions = []) async -> ReadResult<[String: Any]> {
         await readAsJSON()
     }
+}
+
+extension Streamable {
+    /// - Parameter limit: The most bytes to collect, asked for at each chunk.
+    func read(
+        range: Range<UInt64>?,
+        limit: @escaping () -> Int
+    ) async -> ReadResult<Data> {
+        var data = Data()
+        var isTooLarge = false
+        let result = await stream(range: range) { chunk in
+            guard !isTooLarge else {
+                return
+            }
+            guard data.count + chunk.count <= limit() else {
+                isTooLarge = true
+                data = Data()
+                return
+            }
+            data += chunk
+        }
+        guard !isTooLarge else {
+            return .failure(.outOfMemory(nil))
+        }
+        return result.map { data }
+    }
+}
+
+/// - Parameter availableMemory: The bytes the process may still allocate. The
+///   system answers 0 when it sets no limit, as on a Mac and the Simulator.
+func readLimit(availableMemory: Int) -> Int {
+    let maximum = 1024 * 1024 * 1024
+    return availableMemory > 0 ? min(availableMemory, maximum) : maximum
 }
 
 package extension Streamable {
