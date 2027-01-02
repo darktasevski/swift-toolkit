@@ -1059,8 +1059,10 @@ final class EPUBSettledLocationReportingTests: XCTestCase {
         let cancelled = Task {
             await reader.navigator.goToLocator(Self.middleOfTheLongChapter, options: NavigatorGoOptions(animated: false))
         }
-        try await reader.waitFor("the jump to be placing the chapter") { chapter.hasActivePositionCommand }
+        try await reader.waitFor("the jump to be placing the chapter") { !chapter.readiness.isCommandReady }
         cancelled.cancel()
+        // The page is still held, so only the cancellation can end the jump.
+        try await reader.waitFor("the cancelled jump to release the chapter") { chapter.readiness.isCommandReady }
         try await releasePageFrames(in: chapter)
         let cancelledOutcome = await cancelled.value
         XCTAssertEqual(cancelledOutcome, .cancelled)

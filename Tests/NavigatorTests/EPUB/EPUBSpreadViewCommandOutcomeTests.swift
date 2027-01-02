@@ -355,6 +355,8 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
         let offsetAtCancellation = spreadView.scrollView.contentOffset
 
         navigation.cancel()
+        // The page is still held, so only the cancellation can end the command.
+        try await EPUBSpreadViewHosting.waitUntil { spreadView.readiness.isCommandReady }
         try await releaseAnimationFrames(in: spreadView)
 
         let outcome = await navigation.value
@@ -701,6 +703,8 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
             return false
         }
         superseded.cancel()
+        // The page is still held, so only the cancellation can end the command.
+        try await EPUBSpreadViewHosting.waitUntil { spreadView.readiness.isCommandReady }
         try await releaseAnimationFrames(in: spreadView)
 
         let supersededOutcome = await superseded.value
@@ -747,6 +751,7 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
         let queuedOutcome = await queued.value
         XCTAssertEqual(runningOutcome, .cancelled)
         XCTAssertEqual(queuedOutcome, .cancelled)
+        XCTAssertEqual(spreadView.scrollView.contentOffset.x, 0, accuracy: 1)
         XCTAssertTrue(spreadView.readiness.isCommandReady)
         XCTAssertEqual(spreadView.readiness.currentFrameCapability, capability)
     }
