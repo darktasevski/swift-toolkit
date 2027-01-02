@@ -192,7 +192,7 @@ final class PaginationViewCurrentPageTests: XCTestCase, MainActorWaiting {
         XCTAssertEqual(outcome, .succeeded)
     }
 
-    func testSameIndexGoCancelsAndAcknowledgesInitialCommandBeforeReplacingIt() async {
+    func testSameIndexGoCancelsInitialCommandBeforeReplacingIt() async {
         let page = TestPageView(blocksGo: true)
         let delegate = TestPaginationDelegate(pages: [0: page])
         let pagination = makePaginationView(preloadPositionCount: 0)
@@ -213,7 +213,6 @@ final class PaginationViewCurrentPageTests: XCTestCase, MainActorWaiting {
         await waitUntil { page.cancellationObserved }
 
         XCTAssertTrue(page.cancellationObserved)
-        XCTAssertEqual(page.commandSupersessionAcknowledgementCount, 1)
         XCTAssertEqual(page.goCallCount, 1)
         XCTAssertEqual(page.maximumConcurrentGoCount, 1)
         XCTAssertNil(result)
@@ -1264,7 +1263,6 @@ private final class TestPageView: UIView, PageView {
     private(set) var activeGoCount = 0
     private(set) var maximumConcurrentGoCount = 0
     private(set) var cancellationObserved = false
-    private(set) var commandSupersessionAcknowledgementCount = 0
     private(set) var landingCount = 0
     private(set) var lastLocation: PageLocation?
 
@@ -1321,10 +1319,6 @@ private final class TestPageView: UIView, PageView {
             landingCount += 1
         }
         return outcome
-    }
-
-    func acknowledgeCommandSupersession() {
-        commandSupersessionAcknowledgementCount += 1
     }
 
     func releaseAllGo() {

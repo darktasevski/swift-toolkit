@@ -288,7 +288,7 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
         XCTAssertEqual(reported.lowerBound, nextPageProgression, accuracy: 0.001)
     }
 
-    func testCancellingReflowablePageTurnReturnsCancelledAndInvalidatesReadiness() async throws {
+    func testCancellingReflowablePageTurnReturnsCancelledAndKeepsTheDocumentCommandReady() async throws {
         let spreadView = makeReflowableSpreadView()
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         spreadView.layoutIfNeeded()
@@ -306,19 +306,16 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
             }
             return false
         }
-        let expectedFailureGeneration = spreadView.readiness.generation
+        let capability = try XCTUnwrap(spreadView.readiness.currentFrameCapability)
         turn.cancel()
 
         let outcome = await turn.value
         XCTAssertEqual(outcome, .cancelled)
-        assertCommandCapabilityRevoked(
-            in: spreadView,
-            expectedGeneration: expectedFailureGeneration,
-            "Cancelled page turn retained frame capability"
-        )
+        XCTAssertTrue(spreadView.readiness.isCommandReady)
+        XCTAssertEqual(spreadView.readiness.currentFrameCapability, capability)
     }
 
-    func testPaginationCallerCancellationInvalidatesActualReflowableCommand() async throws {
+    func testPaginationCallerCancellationKeepsTheReflowablePageCommandReady() async throws {
         let spreadView = makeReflowableSpreadView(scroll: true)
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         spreadView.layoutIfNeeded()
@@ -354,7 +351,7 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
             }
             return false
         }
-        let expectedFailureGeneration = spreadView.readiness.generation
+        let capability = try XCTUnwrap(spreadView.readiness.currentFrameCapability)
         let offsetAtCancellation = spreadView.scrollView.contentOffset
 
         navigation.cancel()
@@ -363,11 +360,8 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
         let outcome = await navigation.value
         XCTAssertEqual(outcome, .cancelled)
         XCTAssertEqual(spreadView.scrollView.contentOffset, offsetAtCancellation)
-        assertCommandCapabilityRevoked(
-            in: spreadView,
-            expectedGeneration: expectedFailureGeneration,
-            "Pagination caller cancellation retained reflow capability"
-        )
+        XCTAssertTrue(spreadView.readiness.isCommandReady)
+        XCTAssertEqual(spreadView.readiness.currentFrameCapability, capability)
     }
 
     func testRapidReflowablePageTurnsSupersedeAndSerializePositionWriters() async throws {
@@ -706,7 +700,6 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
             }
             return false
         }
-        spreadView.acknowledgeCommandSupersession()
         superseded.cancel()
         try await releaseAnimationFrames(in: spreadView)
 
@@ -723,14 +716,16 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
         )
     }
 
-    func testUnacknowledgedReflowableCancellationInvalidatesCapability() async throws {
-        let spreadView = makeReflowableSpreadView(scroll: true)
+    /// A page turn cancelled while it waits behind the running command never
+    /// reaches the page, so the document still takes the next command.
+    func testCancellingAQueuedReflowableTurnKeepsTheDocumentCommandReady() async throws {
+        let spreadView = makeReflowableSpreadView()
         spreadView.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         spreadView.layoutIfNeeded()
         try await initializeReflowableSpread(spreadView)
+        let capability = try XCTUnwrap(spreadView.readiness.currentFrameCapability)
         try await blockAnimationFrames(in: spreadView)
-
-        let cancelled = Task { @MainActor in
+        let running = Task { @MainActor in
             await spreadView.go(to: .start, animated: false)
         }
         try await EPUBSpreadViewHosting.waitUntil {
@@ -739,17 +734,21 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
             }
             return false
         }
-        let expectedFailureGeneration = spreadView.readiness.generation
-        cancelled.cancel()
+
+        // Cancelled before it starts: the turn ends the running command at once,
+        // so a later cancellation would find the turn already on the page.
+        let queued = Task { @MainActor in
+            await spreadView.go(to: .right, options: NavigatorGoOptions(animated: false))
+        }
+        queued.cancel()
         try await releaseAnimationFrames(in: spreadView)
 
-        let outcome = await cancelled.value
-        XCTAssertEqual(outcome, .cancelled)
-        assertCommandCapabilityRevoked(
-            in: spreadView,
-            expectedGeneration: expectedFailureGeneration,
-            "Unacknowledged cancellation retained frame capability"
-        )
+        let runningOutcome = await running.value
+        let queuedOutcome = await queued.value
+        XCTAssertEqual(runningOutcome, .cancelled)
+        XCTAssertEqual(queuedOutcome, .cancelled)
+        XCTAssertTrue(spreadView.readiness.isCommandReady)
+        XCTAssertEqual(spreadView.readiness.currentFrameCapability, capability)
     }
 
     func testFixedInitializationStabilityLeaseGatesReadiness() async throws {
@@ -2049,10 +2048,9 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
         return outcome
     }
 
-    /// Asserts the terminal disposition a genuinely failed — or unacknowledged
-    /// cancelled — command must land in: the spread is no longer command-ready
-    /// AND its frame-document capability is revoked, so no late frame can still
-    /// be selected as the command target.
+    /// Asserts the terminal disposition a genuinely failed command must land in:
+    /// the spread is no longer command-ready AND its frame-document capability is
+    /// revoked, so no late frame can still be selected as the command target.
     ///
     /// The state case is `.failed`, not `.unavailable`: a current-generation
     /// failure is held distinctly from a teardown so callers can tell a genuine
@@ -2069,12 +2067,10 @@ final class EPUBSpreadViewCommandOutcomeTests: EPUBSpreadViewTestCase {
     /// they are defense in depth and a legible failure message, not independent
     /// catches; do not cite them as proof the capability is separately checked.
     ///
-    /// The expected generation is pinned by the caller. Four sites read it from
-    /// readiness before the failure lands; the synchronous page-turn script
-    /// failure has no such window, so that site derives it from the single
-    /// advance `beginMutation()` makes. Matching it here prevents an
-    /// invalidate-then-fail regression from passing merely because it still
-    /// lands in `.failed` with a newer identity.
+    /// The expected generation is pinned by the caller, which reads it before the
+    /// failure lands. Matching it here prevents an invalidate-then-fail
+    /// regression from passing merely because it still lands in `.failed` with a
+    /// newer identity.
     private func assertCommandCapabilityRevoked(
         in spreadView: EPUBSpreadView,
         expectedGeneration: EPUBSpreadReadiness.Generation,

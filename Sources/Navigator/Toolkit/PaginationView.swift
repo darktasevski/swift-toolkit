@@ -39,15 +39,9 @@ enum PageCommandOutcome: Equatable, Sendable {
 @MainActor
 protocol PageView: AnyObject {
     /// Moves the page to the given internal location.
+    ///
+    /// Cancelling the command must leave the page able to take the next one.
     func go(to location: PageLocation, animated: Bool) async -> PageCommandOutcome
-
-    /// Authorizes an in-flight command to preserve its same-document frame
-    /// capability when cancellation hands off to a known replacement.
-    func acknowledgeCommandSupersession()
-}
-
-extension PageView {
-    func acknowledgeCommandSupersession() {}
 }
 
 @MainActor
@@ -266,7 +260,7 @@ final class PaginationView: UIView {
         precondition(pageCount >= 1)
         precondition(0 ..< pageCount ~= index)
 
-        let generation = invalidateLoads(removingLoadedViews: true, acknowledgingSupersession: true)
+        let generation = invalidateLoads(removingLoadedViews: true)
         guard loadGeneration == generation else { return }
         self.pageCount = pageCount
         self.readingProgression = readingProgression
@@ -276,7 +270,7 @@ final class PaginationView: UIView {
     /// Updates the selection after a native drag has already moved the viewport.
     private func selectDraggedPage(_ index: Int) {
         guard 0 ..< pageCount ~= index, isEmpty || index != currentIndex else { return }
-        let generation = invalidateLoads(removingLoadedViews: false, acknowledgingSupersession: true)
+        let generation = invalidateLoads(removingLoadedViews: false)
         guard loadGeneration == generation else { return }
         let location: PageLocation = currentIndex - 1 == index ? .end : .start
         scheduleCurrentPage(PageLoadKey(generation: generation, index: index), location: location)
@@ -621,10 +615,7 @@ final class PaginationView: UIView {
     }
 
     @discardableResult
-    private func invalidateLoads(
-        removingLoadedViews: Bool,
-        acknowledgingSupersession: Bool = false
-    ) -> LoadGeneration {
+    private func invalidateLoads(removingLoadedViews: Bool) -> LoadGeneration {
         let generation = LoadGeneration()
         let predecessor = loadPagesTask
         let outgoingCommand = activePageCommand
@@ -655,9 +646,6 @@ final class PaginationView: UIView {
         }
         if interruptedTransition != nil {
             restorePresentation(for: generation)
-        }
-        if acknowledgingSupersession {
-            outgoingCommand?.view.acknowledgeCommandSupersession()
         }
         outgoingCommand?.task.cancel()
         predecessor?.cancel()
@@ -829,7 +817,7 @@ final class PaginationView: UIView {
         let shouldAnimate = options.animated && !UIAccessibility.isReduceMotionEnabled
 
         let sourceIndex = currentIndex
-        let generation = invalidateLoads(removingLoadedViews: false, acknowledgingSupersession: true)
+        let generation = invalidateLoads(removingLoadedViews: false)
         guard loadGeneration == generation else { return .cancelled }
 
         let key = PageLoadKey(generation: generation, index: index)
